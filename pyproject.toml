@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arcalion"
+version = "0.1.0"
+description = "Catálogo y copia verificada de archivos accesibles"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+arcalion = "arcalion.ui:main"
+
+[tool.setuptools.packages.find]
+include = ["arcalion*"]
