@@ -249,7 +249,7 @@ class CopyTests(Base):
         self.write("a.txt")
         self.write("b.txt")
         entries = sorted(catalog(self.source)[0], key=lambda e: e.relative)
-        with mock.patch.object(core, "_copy", side_effect=[RuntimeError("raro"), (self.dest / "b.txt", "h")]):
+        with mock.patch.object(core, "_copy", side_effect=[RuntimeError("raro"), (self.dest / "b.txt", "h", "")]):
             result = copy_selected(entries, self.dest, Event(), ignore)
         self.assertEqual((result[FAILED], result[VERIFIED]), (1, 1))
 

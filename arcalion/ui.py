@@ -7,12 +7,17 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, font, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
-from .core import (CANCELLED, FAILED, FILE_ISSUE, FOLDER_ISSUE, TYPES, VERIFIED, catalog,
-                   copy_selected, create_session, existing, explain, free_space)
+from . import theme
+from .core import (CANCELLED, DAMAGED, FAILED, FILE_ISSUE, FOLDER_ISSUE, TYPES, VERIFIED, catalog, copy_selected,
+                   create_session, existing, explain, free_space)
+from .drives import Drive, drives, restart_as_admin, same_drive
 from .folders import documents, open_folder
 from .model import ALL_KINDS, Folder, Selection
+from .recovery.common import FAIR, POOR
+from .recovery.scan import scan
+from .recovery.source import Source
 
 PAGE = 500              # filas que se añaden de una vez dentro de una carpeta
 AUTO_EXPAND = 200       # resultados de búsqueda que se muestran ya desplegados
@@ -60,27 +65,31 @@ def issues_summary(issues) -> str:
     return " · ".join(parts)
 
 
+def can_be_saved(entry) -> bool:
+    return entry.quality != POOR
+
+
 class Details(tk.Toplevel):
     """Lista consultable que no bloquea la ventana principal."""
 
     def __init__(self, app: App, title: str, summary: str, headings: tuple[str, str, str],
                  rows: list[tuple[str, str, str]], action: tuple[str, object] | None = None):
-        super().__init__(app.win, background="#f2f6f8")
+        super().__init__(app.win, background=theme.BG)
         self.title(f"Arcalion — {title}")
         self.geometry(f"{app.px(820)}x{app.px(420)}")
         self.transient(app.win)
         self.rows = rows
-        body = ttk.Frame(self, padding=app.px(14))
+        body = tk.Frame(self, background=theme.BG, padx=app.px(16), pady=app.px(16))
         body.pack(fill="both", expand=True)
         if len(rows) > DETAIL_ROWS:
             summary += f"\nSe muestran {DETAIL_ROWS:,} de {len(rows):,}. «Copiar lista» incluye todos."
         ttk.Label(body, text=summary, wraplength=app.px(780), justify="left").pack(anchor="w", pady=(0, app.px(8)))
-        buttons = ttk.Frame(body)
+        buttons = tk.Frame(body, background=theme.BG)
         buttons.pack(side="bottom", fill="x", pady=(app.px(10), 0))
-        ttk.Button(buttons, text="Cerrar", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="Copiar lista", command=self.copy).pack(side="right", padx=app.px(6))
+        app.button(buttons, "Cerrar", self.destroy).pack(side="right")
+        app.button(buttons, "Copiar lista", self.copy).pack(side="right", padx=app.px(6))
         if action:
-            ttk.Button(buttons, text=action[0], command=action[1]).pack(side="left")
+            app.button(buttons, *action, "accent").pack(side="left")
         frame = ttk.Frame(body)
         frame.pack(fill="both", expand=True)
         self.table = ttk.Treeview(frame, columns=("a", "b", "c"), show="headings")
@@ -94,6 +103,7 @@ class Details(tk.Toplevel):
         for row in rows[:DETAIL_ROWS]:
             self.table.insert("", "end", values=[printable(cell) for cell in row])
         self.bind("<Escape>", lambda _: self.destroy())
+        theme.dark_title(self)
 
     def copy(self):
         self.clipboard_clear()
@@ -105,11 +115,11 @@ class App:
         self.win = window
         self.scale = max(1.0, window.winfo_fpixels("1i") / 96)
         window.title("Arcalion — Tus datos merecen volver")
-        window.geometry(f"{self.px(1040)}x{self.px(690)}")
-        window.minsize(self.px(820), self.px(540))
+        window.geometry(f"{self.px(1080)}x{self.px(720)}")
+        window.minsize(self.px(860), self.px(600))
         self.events = queue.Queue()
         self.stop = threading.Event()
-        self.busy = ""              # "", "catalog" o "copy"
+        self.busy = ""              # "", "catalog", "scan" o "copy"
         self.closing = False
         self.work = None            # avance más reciente, escrito por el hilo de trabajo
         self.model = Selection()
@@ -117,113 +127,159 @@ class App:
         self.more = {}              # fila «Mostrar más» -> (carpeta, posición)
         self.marks = {}             # fila -> marca dibujada
         self.opened = set()         # carpetas desplegadas por el usuario
-        self.source = None
+        self.source = None          # carpeta que se copia
+        self.drive = None           # unidad que se recupera
+        self.reader = None          # lectura abierta de esa unidad
         self.parent = documents()
         self.free = None
-        self.issues = []
+        self.same = None            # si el destino está en la unidad que se recupera
+        self.issues = []            # filas de avisos: clase, ubicación y motivo
         self.outcome = None
         self.details = None
         self.filter_job = None
         self.query = tk.StringVar()
         self.kind = tk.StringVar(value=ALL_KINDS)
-        self.status = tk.StringVar(value="Elige una carpeta o unidad para comenzar.")
-        self.location = tk.StringVar(value="Sin origen seleccionado")
+        self.status = tk.StringVar()
+        self.location = tk.StringVar()
         self.destination = tk.StringVar()
         self.space = tk.StringVar()
         self.total = tk.StringVar()
         self.scope = tk.StringVar()
-        self._build()
+        self.fonts = theme.Fonts(window)
+        theme.apply(window, self.fonts, self.px)
+        self._build_header()
+        self.home = tk.Frame(window, background=theme.BG, padx=self.px(24))
+        self.page = tk.Frame(window, background=theme.BG, padx=self.px(24))
+        self._build_home()
+        self._build_page()
         self.query.trace_add("write", lambda *_: self.schedule_filter())
         self.kind.trace_add("write", lambda *_: self.apply_filter())
         self.show_destination()
         self.update_total()
+        self.go_home()
         self.win.after(100, self.poll)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
+        theme.dark_title(window)
 
     def px(self, n: int) -> int:
         return round(n * self.scale)
 
-    def _build(self):
+    # Construcción
+
+    def button(self, parent, text: str, command, kind: str = "plain", state: str = "normal") -> theme.Button:
+        return theme.Button(parent, text, command, kind, self.fonts, self.px, state)
+
+    def label(self, parent, text="", color=theme.TEXT, style=None, **options) -> tk.Label:
+        key = "textvariable" if isinstance(text, tk.Variable) else "text"
+        return tk.Label(parent, **{key: text}, background=parent.cget("background"), foreground=color,
+                        font=style or self.fonts.base, justify="left", anchor="w", **options)
+
+    def frame(self, parent) -> tk.Frame:
+        return tk.Frame(parent, background=parent.cget("background"))
+
+    def _build_header(self):
         px = self.px
-        base = font.nametofont("TkDefaultFont")
-        base.configure(size=10 if sys.platform != "darwin" else 13)
-        family, size = base.actual("family"), base.cget("size")
-        bold = (family, size, "bold")
-        style = ttk.Style(self.win)
-        style.theme_use("clam")
-        style.configure(".", font=base, background="#f2f6f8", foreground="#10283f")
-        style.configure("TButton", padding=(px(12), px(7)))
-        style.configure("Primary.TButton", background="#087f8c", foreground="white", font=bold, padding=(px(16), px(9)))
-        style.map("Primary.TButton", background=[("disabled", "#64798a"), ("active", "#066873")],
-                  foreground=[("disabled", "white")])
-        style.configure("TProgressbar", background="#087f8c", troughcolor="#dde8ec", bordercolor="#dde8ec",
-                        lightcolor="#087f8c", darkcolor="#087f8c", thickness=px(8))
-        style.configure("Scope.TLabel", foreground="#8a4b00")
-        style.configure("Muted.TLabel", foreground="#4d6375")
-        style.configure("Total.TLabel", font=bold)
-        style.configure("Treeview", background="white", fieldbackground="white",
-                        rowheight=base.metrics("linespace") + px(10))
-        style.map("Treeview", background=[("selected", "#cfe6ea")], foreground=[("selected", "#10283f")])
-        style.configure("Treeview.Heading", background="#dde8ec", font=bold)
-        header = tk.Frame(self.win, bg="#10283f", padx=px(22), pady=px(13))
+        header = tk.Frame(self.win, background=theme.SURFACE, padx=px(24), pady=px(12))
         header.pack(fill="x")
-        tk.Label(header, text="ARCALION", bg="#10283f", fg="white", font=(family, size + 12, "bold")).pack(anchor="w")
-        tk.Label(header, text="Tus datos merecen volver", bg="#10283f", fg="#f2b84b", font=base).pack(anchor="w")
-        body = ttk.Frame(self.win, padding=px(16))
-        body.pack(fill="both", expand=True)
+        self.label(header, "ARCALION", style=self.fonts.heading).pack(side="left")
+        self.label(header, "Tus datos merecen volver", theme.GREEN).pack(side="left", padx=px(14))
+        self.back_btn = self.button(header, "Volver al inicio", self.go_home)
 
-        source_bar = ttk.Frame(body)
-        source_bar.pack(fill="x")
-        self.choose = ttk.Button(source_bar, text="Elegir origen", command=self.choose_source)
-        self.choose.pack(side="left")
-        ttk.Label(source_bar, textvariable=self.location).pack(side="left", padx=px(12))
+    def _build_home(self):
+        px, home = self.px, self.home
+        self.label(home, "¿Dónde están tus archivos?", style=self.fonts.title).pack(anchor="w", pady=(px(22), px(4)))
+        self.label(home, "Recupera archivos borrados de una unidad, o copia los que todavía puedes ver.",
+                   theme.MUTED).pack(anchor="w", pady=(0, px(16)))
+        self.label(home, "Arcalion solo lee el origen. Si borraste algo por error, no guardes nada más en esa unidad "
+                   "hasta recuperarlo.", theme.MUTED, wraplength=px(780)).pack(side="bottom", anchor="w", pady=px(16))
+        others = self.frame(home)
+        others.pack(side="bottom", fill="x", pady=(px(14), 0))
+        self.button(others, "Elegir una carpeta", self.choose_source).pack(side="left")
+        self.button(others, "Abrir imagen de disco", self.choose_image).pack(side="left", padx=px(8))
+        self.button(others, "Actualizar unidades", self.refresh_drives).pack(side="right")
+        area = self.frame(home)
+        area.pack(fill="both", expand=True)
+        self.board = tk.Canvas(area, background=theme.BG, highlightthickness=0)
+        bar = ttk.Scrollbar(area, orient="vertical", command=self.board.yview)
+        self.board.configure(yscrollcommand=bar.set)
+        self.cards = self.frame(self.board)
+        inner = self.board.create_window(0, 0, window=self.cards, anchor="nw")
 
-        filters = ttk.Frame(body)
-        filters.pack(fill="x", pady=(px(14), px(4)))
-        ttk.Label(filters, text="Buscar").pack(side="left")
-        self.search = ttk.Entry(filters, textvariable=self.query, width=24)
-        self.search.pack(side="left", padx=(px(6), px(8)))
-        self.kinds = ttk.Combobox(filters, textvariable=self.kind, state="readonly", width=13,
+        def fit(_=None):
+            self.board.itemconfigure(inner, width=self.board.winfo_width())
+            self.board.configure(scrollregion=(0, 0, 0, self.cards.winfo_reqheight()))
+            if self.cards.winfo_reqheight() > self.board.winfo_height() > 1:
+                bar.pack(side="right", fill="y", before=self.board)
+            else:
+                bar.pack_forget()
+
+        self.board.pack(side="left", fill="both", expand=True)
+        self.board.bind("<Configure>", fit)
+        self.cards.bind("<Configure>", fit)
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.win.bind(event, self.on_wheel, add="+")
+
+    def on_wheel(self, event):
+        if not self.home.winfo_manager() or self.cards.winfo_reqheight() <= self.board.winfo_height():
+            return
+        up = event.num == 4 or getattr(event, "delta", 0) > 0
+        self.board.yview_scroll(-2 if up else 2, "units")
+
+    def _build_page(self):
+        px, page = self.px, self.page
+        top = self.frame(page)
+        top.pack(fill="x", pady=(px(16), 0))
+        self.deep_btn = self.button(top, "Búsqueda profunda", self.start_deep, "accent")
+        self.label(top, self.location, style=self.fonts.heading).pack(side="left")
+
+        filters = self.frame(page)
+        filters.pack(fill="x", pady=(px(14), px(6)))
+        self.label(filters, "Buscar", theme.MUTED).pack(side="left")
+        self.search = ttk.Entry(filters, textvariable=self.query, width=24, font=self.fonts.base)
+        self.search.pack(side="left", padx=px(8))
+        self.kinds = ttk.Combobox(filters, textvariable=self.kind, state="readonly", width=13, font=self.fonts.base,
                                   values=[ALL_KINDS, *TYPES, "Otros"])
         self.kinds.pack(side="left")
-        self.clear_btn = ttk.Button(filters, text="Limpiar filtro", command=self.clear_filter)
-        self.all_btn = ttk.Button(filters, command=lambda: self.select_visible(True))
+        self.clear_btn = self.button(filters, "Limpiar filtro", self.clear_filter)
+        self.all_btn = self.button(filters, "Seleccionar todo", lambda: self.select_visible(True))
         self.all_btn.pack(side="right")
-        self.none_btn = ttk.Button(filters, command=lambda: self.select_visible(False))
-        self.none_btn.pack(side="right", padx=px(6))
-        self.scope_label = ttk.Label(body, textvariable=self.scope, wraplength=px(780), justify="left")
-        self.scope_label.pack(anchor="w", pady=(0, px(4)))
+        self.none_btn = self.button(filters, "Quitar selección", lambda: self.select_visible(False))
+        self.none_btn.pack(side="right", padx=px(8))
+        self.scope_label = self.label(page, self.scope, theme.MUTED, wraplength=px(800))
+        self.scope_label.pack(anchor="w", pady=(0, px(6)))
 
         # Las barras inferiores se colocan antes que la lista para que sigan a
         # la vista cuando la ventana es pequeña.
-        bottom = ttk.Frame(body)
-        bottom.pack(side="bottom", fill="x")
-        self.go = ttk.Button(bottom, text="Guardar selección", style="Primary.TButton", command=self.start_copy)
+        bottom = self.frame(page)
+        bottom.pack(side="bottom", fill="x", pady=(0, px(16)))
+        self.go = self.button(bottom, "Guardar selección", self.start_copy, "primary", "disabled")
         self.go.pack(side="right")
-        self.cancel = ttk.Button(bottom, text="Cancelar", command=self.cancel_work, state="disabled")
-        self.cancel.pack(side="right", padx=px(6))
-        self.details_btn = ttk.Button(bottom, command=self.show_details)
-        self.open_btn = ttk.Button(bottom, text="Abrir carpeta", command=self.open_result)
-        ttk.Label(body, textvariable=self.status, wraplength=px(780), justify="left").pack(
-            side="bottom", anchor="w", pady=(0, px(8)))
-        self.bar = ttk.Progressbar(body, mode="determinate", maximum=1000)
-        self.bar.pack(side="bottom", fill="x", pady=(px(10), px(6)))
-        foot = ttk.Frame(body)
-        foot.pack(side="bottom", fill="x", pady=(px(10), 0))
-        ttk.Label(foot, textvariable=self.total, style="Total.TLabel").pack(side="right")
-        ttk.Label(foot, text="Guardar en").pack(side="left")
-        ttk.Label(foot, textvariable=self.destination).pack(side="left", padx=px(8))
-        self.dest_btn = ttk.Button(foot, text="Cambiar", command=self.choose_destination)
+        self.cancel = self.button(bottom, "Cancelar", self.cancel_work, state="disabled")
+        self.cancel.pack(side="right", padx=px(8))
+        self.open_btn = self.button(bottom, "Abrir carpeta", self.open_result)
+        self.details_btn = self.button(bottom, "Ver avisos", self.show_details)
+        self.label(page, self.status, wraplength=px(800)).pack(side="bottom", anchor="w", pady=(0, px(10)))
+        self.bar = ttk.Progressbar(page, mode="determinate", maximum=1000)
+        self.bar.pack(side="bottom", fill="x", pady=(px(12), px(8)))
+        foot = self.frame(page)
+        foot.pack(side="bottom", fill="x", pady=(px(12), 0))
+        self.label(foot, self.total, style=self.fonts.bold).pack(side="right")
+        self.label(foot, "Guardar en", theme.MUTED).pack(side="left")
+        self.label(foot, self.destination).pack(side="left", padx=px(8))
+        self.dest_btn = self.button(foot, "Cambiar", self.choose_destination)
         self.dest_btn.pack(side="left")
-        ttk.Label(foot, textvariable=self.space, style="Muted.TLabel").pack(side="left", padx=px(8))
+        self.space_label = self.label(foot, self.space, theme.MUTED)
+        self.space_label.pack(side="left", padx=px(10))
 
-        frame = ttk.Frame(body)
+        frame = tk.Frame(page, background=theme.SURFACE)
         frame.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(frame, columns=("type", "size"), show="tree headings", selectmode="browse")
-        for col, label, width in (("#0", "Carpeta / archivo", 620), ("type", "Tipo", 120), ("size", "Tamaño", 110)):
-            self.tree.heading(col, text=label, anchor="e" if col == "size" else "w")
-            self.tree.column(col, width=px(width), stretch=col == "#0", anchor="e" if col == "size" else "w")
-        self.tree.tag_configure("more", foreground="#087f8c")
+        self.tree = ttk.Treeview(frame, columns=("type", "size", "state"), show="tree headings", selectmode="browse")
+        for col, text, width in (("#0", "Carpeta / archivo", 480), ("type", "Tipo", 120), ("size", "Tamaño", 100),
+                                 ("state", "Estado", 280)):
+            self.tree.heading(col, text=text, anchor="e" if col == "size" else "w")
+            self.tree.column(col, width=px(width), stretch=col in ("#0", "state"), anchor="e" if col == "size" else "w")
+        for tag, color in (("more", theme.BLUE), (FAIR, theme.AMBER), (POOR, theme.RED)):
+            self.tree.tag_configure(tag, foreground=color)
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
@@ -236,12 +292,64 @@ class App:
             self.win.bind(key, lambda _: self.search.focus_set())
         self.search.bind("<Escape>", lambda _: self.clear_filter())
 
+    # Inicio
+
+    def go_home(self):
+        if self.busy:
+            return
+        self.hide_results()
+        self.close_reader()
+        self.model = Selection()
+        self.outcome = None
+        self.page.pack_forget()
+        self.back_btn.pack_forget()
+        self.home.pack(fill="both", expand=True)
+        self.refresh_drives()
+
+    def open_page(self, title: str):
+        self.location.set(shorten(printable(title), 80))
+        self.home.pack_forget()
+        self.back_btn.pack(side="right")
+        self.page.pack(fill="both", expand=True)
+        self.tree.configure(displaycolumns=("type", "size", "state") if self.drive else ("type", "size"))
+
+    def refresh_drives(self):
+        self.show_drives(None)
+
+        def worker():
+            self.events.put(("drives", drives()))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_drives(self, found: list[Drive] | None):
+        px = self.px
+        for card in self.cards.winfo_children():
+            card.destroy()
+        if not found:
+            text = "Buscando unidades…" if found is None else \
+                "No se detectaron unidades. Puedes elegir una carpeta o abrir una imagen de disco."
+            self.label(self.cards, text, theme.MUTED).pack(anchor="w", pady=px(12))
+            return
+        for drive in found:
+            card = tk.Frame(self.cards, background=theme.SURFACE, padx=px(18), pady=px(13),
+                            highlightbackground=theme.LINE, highlightthickness=1)
+            card.pack(fill="x", pady=(0, px(8)))
+            self.button(card, "Recuperar borrados", lambda d=drive: self.recover(d), "primary").pack(side="right")
+            if drive.mount:
+                self.button(card, "Copiar archivos", lambda d=drive: self.load(Path(d.mount))).pack(side="right", padx=px(8))
+            about = [size_label(drive.size) if drive.size else "", drive.system,
+                     "Disco completo, con todas sus particiones" if drive.whole else "Extraíble" if drive.removable else ""]
+            texts = self.frame(card)
+            texts.pack(side="left")
+            self.label(texts, shorten(printable(drive.name), 45), style=self.fonts.heading).pack(anchor="w")
+            self.label(texts, " · ".join(filter(None, about)), theme.MUTED).pack(anchor="w", pady=(px(3), 0))
+
     # Estado general
 
     def set_busy(self, value: str):
         self.busy = value
         state = "disabled" if value else "normal"
-        for button in (self.choose, self.dest_btn, self.search, self.clear_btn):
+        for button in (self.back_btn, self.deep_btn, self.dest_btn, self.search, self.clear_btn):
             button.configure(state=state)
         self.kinds.configure(state="disabled" if value else "readonly")
         self.cancel.configure(state="normal" if value else "disabled")
@@ -252,7 +360,7 @@ class App:
         self.total.set(f"{model.selected_count:,} de {files_label(len(model.entries))} · "
                        f"{size_label(model.selected_size)}")
         shown = model.visible_count
-        self.scope_label.configure(style="Scope.TLabel" if model.filtered else "Muted.TLabel")
+        self.scope_label.configure(foreground=theme.AMBER if model.filtered else theme.MUTED)
         if model.filtered:
             self.all_btn.configure(text=f"Seleccionar resultados ({shown:,})")
             self.none_btn.configure(text="Quitar resultados")
@@ -261,7 +369,7 @@ class App:
                 text += f" También se guardarán {model.hidden_selected:,} que el filtro oculta."
             self.scope.set(text)
             if not self.clear_btn.winfo_manager():
-                self.clear_btn.pack(side="left", padx=self.px(6))
+                self.clear_btn.pack(side="left", padx=self.px(8))
         else:
             self.all_btn.configure(text="Seleccionar todo")
             self.none_btn.configure(text="Quitar selección")
@@ -298,8 +406,10 @@ class App:
                     self.tree.insert(row, "end")    # fila provisional: activa la flecha
             else:
                 entry = self.model.entries[item]
-                row = self.tree.insert(parent, "end", text=f"{mark}  {printable(entry.relative.name)}",
-                                       values=(entry.category, size_label(entry.size)))
+                quality = entry.quality if entry.recovered else ""
+                row = self.tree.insert(parent, "end", text=f"{mark}  {printable(entry.relative.name)}", tags=(quality,),
+                                       values=(entry.category, size_label(entry.size),
+                                               " · ".join(filter(None, (quality, getattr(entry, "note", ""))))))
                 self.items[row] = item
             self.marks[row] = mark
         left = len(children) - start - PAGE
@@ -386,21 +496,39 @@ class App:
         if folder:
             self.load(Path(folder))
 
-    def load(self, folder: Path):
-        self.source = folder
-        self.location.set(shorten(printable(str(folder)), 90))
+    def choose_image(self):
+        name = filedialog.askopenfilename(title="Abrir imagen de disco", parent=self.win, filetypes=[
+            ("Imágenes de disco", "*.img *.dd *.raw *.bin *.iso *.001"), ("Todos los archivos", "*")])
+        if name:
+            self.recover(Drive(name, Path(name).name, 0))
+
+    def close_reader(self):
+        if self.reader is not None:
+            self.reader.close()
+            self.reader = None
+
+    def begin(self, kind: str, title: str, message: str):
+        """Prepara la pantalla para leer un origen nuevo."""
+        self.open_page(title)
         self.model = Selection()
         self.opened.clear()
         self.issues, self.outcome = [], None
         self.hide_results()
+        self.close_reader()
         self.clear_filter()
         self.stop.clear()
         self.work = None
-        self.set_busy("catalog")
-        self.status.set("Leyendo la lista de archivos accesibles…")
+        self.deep_btn.pack_forget()
+        self.set_busy(kind)
+        self.status.set(message)
         self.bar.configure(mode="indeterminate")
         self.bar.start(12)
         self.refresh_space()
+
+    def load(self, folder: Path):
+        """Lista los archivos que el sistema puede ver en una carpeta."""
+        self.source, self.drive = folder, None
+        self.begin("catalog", str(folder), "Leyendo la lista de archivos accesibles…")
 
         def count(found):
             self.work = found
@@ -413,6 +541,36 @@ class App:
                 self.events.put(("error", f"No se pudo leer el origen.\n\n{explain(exc)}"))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def recover(self, drive: Drive, deep: bool = False):
+        """Lee la unidad directamente para encontrar archivos borrados."""
+        self.source, self.drive = None, drive
+        self.begin("scan", f"Recuperar de {drive.name}", "Buscando archivos borrados…")
+
+        def progress(fraction, count, label):
+            self.work = (fraction, count, label)
+
+        def worker():
+            source = None
+            try:
+                source = Source(drive.device)
+                result = scan(source, deep, self.stop, progress)
+                # Se marca lo que el sistema ya no puede entregar. Lo que sigue
+                # disponible solo se marca si la unidad no se puede abrir.
+                model = Selection(result.entries, lambda e: can_be_saved(e) and (e.deleted or not drive.mount))
+                self.events.put(("scan", model, result, source))
+            except PermissionError:
+                self.events.put(("permission", drive))
+            except Exception as exc:
+                if source is not None:
+                    source.close()
+                self.events.put(("error", f"No se pudo leer la unidad.\n\n{explain(exc)}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def start_deep(self):
+        if not self.busy and self.drive:
+            self.recover(self.drive, True)
 
     def choose_destination(self) -> bool:
         folder = filedialog.askdirectory(title="Carpeta para guardar las copias", initialdir=str(self.parent),
@@ -428,24 +586,46 @@ class App:
 
     def refresh_space(self):
         """Consulta el espacio aparte: una unidad de red puede tardar en responder."""
-        parent, source = self.parent, self.source
-        self.free = None
+        parent, source, drive = self.parent, self.source, self.drive
+        self.free = self.same = None
         self.space.set("")
 
         def worker():
-            free, same = free_space(parent), False
+            free, same = free_space(parent), None
             try:
-                same = source is not None and os.stat(existing(parent)).st_dev == os.stat(source).st_dev
+                if drive:
+                    same = same_drive(drive.device, parent)
+                elif source:
+                    same = os.stat(existing(parent)).st_dev == os.stat(source).st_dev
             except OSError:
                 pass
-            self.events.put(("space", parent, source, free, same))
+            self.events.put(("space", (parent, source, drive), free, same))
 
         threading.Thread(target=worker, daemon=True).start()
 
     # Copia
 
+    def safe_destination(self) -> bool:
+        """Impide escribir en la unidad que se recupera: destruiría lo que falta por salvar."""
+        same = same_drive(self.drive.device, self.parent) if self.same is None else self.same
+        if same is None:
+            return messagebox.askyesno(
+                "Comprueba el destino", f"Vas a guardar en:\n{self.parent}\n\nNo se pudo comprobar si está en la misma "
+                "unidad que recuperas. Guardar ahí podría destruir tus archivos.\n\n¿Está en otra unidad?",
+                icon="warning", default="no", parent=self.win)
+        if same:
+            messagebox.showinfo(
+                "Elige otra unidad", "La carpeta de destino está en la misma unidad que recuperas. Guardar ahí podría "
+                "destruir los archivos borrados.\n\nElige una carpeta en otra unidad, por ejemplo una memoria USB.",
+                parent=self.win)
+            self.choose_destination()
+            return False
+        return True
+
     def start_copy(self):
         if self.busy or not self.model.selected_count:
+            return
+        if self.drive and not self.safe_destination():
             return
         needed = self.model.selected_size
         if self.free is not None and needed > self.free:
@@ -513,13 +693,17 @@ class App:
         if self.details is not None:
             self.details.destroy()
         if self.outcome:
-            rows = [(r.status, str(r.entry.path), r.detail) for r in self.outcome.results if r.status != VERIFIED]
+            damaged = self.outcome[DAMAGED]
+            rows = [(r.status, str(r.entry.relative if r.entry.recovered else r.entry.path), r.detail) for r in self.outcome.results if r.status != VERIFIED]
             summary = "Estos archivos no se guardaron. Los originales no se han modificado."
-            self.details = Details(self, "Archivos no guardados", summary, ("Estado", "Archivo", "Motivo"), rows,
+            if damaged:
+                summary = "«Con daños» significa que se guardó lo que quedaba del archivo, y puede que no abra bien. " \
+                          "«Falló» significa que no se pudo guardar."
+            self.details = Details(self, "Archivos con problemas", summary, ("Estado", "Archivo", "Motivo"), rows,
                                    ("Seleccionar solo estos", self.select_missing))
         else:
-            rows = [(issue.kind, issue.path, issue.detail) for issue in self.issues]
-            summary = "Estos elementos no aparecen en la lista. El resto se puede guardar con normalidad."
+            rows = self.issues
+            summary = "Estos elementos no se pudieron leer por completo. El resto se puede guardar con normalidad."
             self.details = Details(self, "Avisos de lectura", summary, ("Aviso", "Ubicación", "Motivo"), rows)
 
     def select_missing(self):
@@ -539,10 +723,11 @@ class App:
     def show_button(self, button, text=None):
         if text:
             button.configure(text=text)
-        button.pack(side="left", padx=(0, self.px(6)))
+        button.pack(side="left", padx=(0, self.px(8)))
 
     def on_catalog(self, model, issues):
-        self.model, self.issues = model, issues
+        self.model = model
+        self.issues = [(issue.kind, issue.path, issue.detail) for issue in issues]
         self.set_busy("")
         self.render()
         text = f"{files_label(len(model.entries))} en la lista."
@@ -555,11 +740,53 @@ class App:
             self.show_button(self.details_btn, f"Ver avisos ({len(issues):,})")
         self.status.set(text)
 
+    def on_scan(self, model, result, source):
+        self.model, self.reader = model, source
+        self.issues = [("Aviso", where, why) for where, why in result.issues]
+        if result.bad_bytes:
+            self.issues.insert(0, ("Daño físico", self.drive.name, f"{size_label(result.bad_bytes)} que el disco no pudo leer"))
+        self.set_busy("")
+        self.render()
+        lost = [entry for entry in result.entries if entry.deleted]
+        poor = sum(not can_be_saved(entry) for entry in lost)
+        parts = []
+        if not result.complete:
+            parts.append("Búsqueda cancelada: la lista está incompleta.")
+        if lost:
+            parts.append(f"{files_label(len(lost))} por recuperar: {len(lost) - poor:,} con posibilidades"
+                         + (f" y {poor:,} muy dañados o perdidos." if poor else "."))
+        else:
+            parts.append("No se encontraron archivos borrados.")
+        if result.bad_bytes:
+            parts.append("La unidad tiene daños físicos: guarda primero lo más importante y deja de usarla.")
+        if not result.deep:
+            parts.append("¿Falta algo? Prueba la búsqueda profunda: tarda más y encuentra también lo que perdió su nombre.")
+            self.deep_btn.pack(side="right")
+        self.status.set(" ".join(parts))
+        if self.issues:
+            self.show_button(self.details_btn, f"Ver avisos ({len(self.issues):,})")
+
+    def on_permission(self, drive):
+        self.set_busy("")
+        self.go_home()
+        if sys.platform == "win32":
+            if messagebox.askokcancel(
+                    "Se necesita permiso", "Windows pide permiso de administrador para leer la unidad directamente. "
+                    "Arcalion solo la leerá.\n\nSe abrirá de nuevo y comenzará la búsqueda.", parent=self.win) \
+                    and restart_as_admin(drive.device):
+                self.win.destroy()
+            return
+        messagebox.showinfo(
+            "Se necesita permiso", "Para leer la unidad directamente, abre Arcalion desde la terminal con permiso de "
+            f"administrador:\n\nsudo {Path(sys.executable).name} -m arcalion", parent=self.win)
+
     def on_done(self, outcome):
         self.outcome = outcome
         self.set_busy("")
         counts = outcome.counts
         parts = [f"Guardados y verificados: {counts[VERIFIED]:,}"]
+        if outcome[DAMAGED]:
+            parts.append(f"Guardados con daños: {outcome[DAMAGED]:,}")
         if counts[FAILED]:
             parts.append(f"Fallos: {counts[FAILED]:,}")
         if counts[CANCELLED]:
@@ -570,31 +797,43 @@ class App:
         self.status.set(text)
         self.bar.configure(value=0 if counts[CANCELLED] else 1000)
         self.show_button(self.open_btn)
-        missing = counts[FAILED] + counts[CANCELLED]
-        if missing:
-            self.show_button(self.details_btn, f"Ver no guardados ({missing:,})")
+        problems = counts[FAILED] + counts[CANCELLED] + outcome[DAMAGED]
+        if problems:
+            self.show_button(self.details_btn, f"Ver problemas ({problems:,})")
         self.refresh_space()
 
     def on_error(self, message):
+        was_reading = self.busy != "copy"
         self.set_busy("")
         self.status.set("No se pudo completar la operación.")
         if not self.closing:
             messagebox.showerror("Arcalion", message, parent=self.win)
+            if was_reading:
+                self.go_home()
 
-    def on_space_known(self, parent, source, free, same):
-        if (parent, source) != (self.parent, self.source):
+    def on_space_known(self, asked, free, same):
+        if asked != (self.parent, self.source, self.drive):
             return      # respuesta de una carpeta que ya no es la elegida
-        self.free = free
+        self.free, self.same = free, same
         parts = [f"Libre: {size_label(free)}"] if free is not None else []
         if same:
-            parts.append("misma unidad que el origen")
+            parts.append("elige otra unidad" if self.drive else "misma unidad que el origen")
         self.space.set(" · ".join(parts))
+        self.space_label.configure(foreground=theme.AMBER if same and self.drive else theme.MUTED)
 
     def show_progress(self):
         if self.work is None or self.stop.is_set():
             return
         if self.busy == "catalog":
             self.status.set(f"Leyendo… {files_label(self.work)} hasta ahora.")
+        elif self.busy == "scan":
+            fraction, count, label = self.work
+            if fraction:
+                if str(self.bar.cget("mode")) != "determinate":
+                    self.bar.stop()
+                    self.bar.configure(mode="determinate")
+                self.bar.configure(value=1000 * fraction)
+            self.status.set(f"{label}… " + (f"{fraction:.0%} · " if fraction else "") + f"{files_label(count)} hasta ahora.")
         elif self.busy == "copy":
             finished, total, done, size = self.work
             self.bar.configure(value=1000 * (done / size if size else finished / total))
@@ -602,12 +841,13 @@ class App:
                             f"{size_label(done / 2)} de {size_label(size / 2)}")
 
     def poll(self):
-        handlers = {"catalog": self.on_catalog, "done": self.on_done,
+        handlers = {"catalog": self.on_catalog, "done": self.on_done, "scan": self.on_scan,
+                    "permission": self.on_permission, "drives": self.show_drives,
                     "error": self.on_error, "space": self.on_space_known}
         try:
             while True:
                 kind, *values = self.events.get_nowait()
-                if kind != "space":
+                if kind not in ("space", "drives"):
                     self.bar.stop()
                     self.bar.configure(mode="determinate", value=0)
                 handlers[kind](*values)
@@ -626,25 +866,20 @@ class App:
             if messagebox.askyesno("Arcalion", "El dispositivo todavía no responde.\n\n¿Cerrar de todos modos? "
                                    "Puede quedar un archivo temporal .parcial en el destino.", parent=self.win):
                 self.win.destroy()
-        elif self.busy == "catalog" or messagebox.askyesno(
+        elif self.busy != "copy" or messagebox.askyesno(
                 "Arcalion", "Hay una copia en curso.\n\n¿Cancelarla y cerrar? Lo ya verificado se conserva.",
                 parent=self.win):
             self.closing = True
             self.cancel_work()
 
 
-def sharp_text():
-    """Pide a Windows texto nítido en pantallas con escala mayor del 100 %."""
-    if sys.platform == "win32":
-        import ctypes
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except (OSError, AttributeError):
-            pass
-
-
-def main():
-    sharp_text()
+def main(arguments: list[str] | None = None):
+    arguments = sys.argv[1:] if arguments is None else arguments
+    theme.sharp_text()
     window = tk.Tk()
-    App(window)
+    app = App(window)
+    # Así continúa la búsqueda al reabrirse con permiso de administrador.
+    if len(arguments) == 2 and arguments[0] == "--unidad":
+        found = next((d for d in drives() if d.device.casefold() == arguments[1].casefold()), None)
+        app.recover(found or Drive(arguments[1], arguments[1], 0))
     window.mainloop()

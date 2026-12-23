@@ -6,7 +6,7 @@ dibujar lo que está a la vista, aunque haya cientos de miles de archivos.
 from __future__ import annotations
 
 import unicodedata
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 from .core import Entry
 
@@ -38,7 +38,7 @@ class Folder:
 class Selection:
     """Estado de la selección. Un elemento es una carpeta o el índice de un archivo."""
 
-    def __init__(self, entries: Sequence[Entry] = (), selected: bool = True):
+    def __init__(self, entries: Sequence[Entry] = (), selected: Callable[[Entry], bool] | None = None):
         self.entries = entries
         self.root = Folder("", None)
         self._folders = [self.root]     # cada carpeta aparece después de su madre
@@ -64,7 +64,7 @@ class Selection:
         for folder in self._folders:
             folder.folders.sort(key=lambda child: fold(child.name))
             folder.files.sort(key=names.__getitem__)
-        self._selected = bytearray([selected]) * len(entries)
+        self._selected = bytearray(selected(entry) for entry in entries) if selected else bytearray(b"\x01") * len(entries)
         self.query, self.kind = "", ALL_KINDS
         self.set_filter("", ALL_KINDS)
 
@@ -165,6 +165,6 @@ class Selection:
         self._recount()
 
     def select_only(self, entries: Iterable[Entry]) -> None:
-        wanted = {entry.path for entry in entries}
-        self._selected = bytearray(entry.path in wanted for entry in self.entries)
+        wanted = {id(entry) for entry in entries}
+        self._selected = bytearray(id(entry) in wanted for entry in self.entries)
         self._recount()

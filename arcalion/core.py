@@ -6,6 +6,7 @@ import errno
 import hashlib
 import io
 import os
+import re
 import shutil
 import stat
 import time
@@ -18,6 +19,7 @@ from typing import Callable, Iterable
 CHUNK = 1024 * 1024
 REPORT_NAME = "_informe_arcalion.csv"
 VERIFIED, FAILED, CANCELLED = "Verificado", "Falló", "Cancelado"
+DAMAGED = "Con daños"      # se guardó lo que quedaba de un archivo recuperado
 TYPES = {
     "Fotos": {".jpg", ".jpeg", ".png", ".gif", ".heic", ".webp", ".bmp", ".tif", ".tiff"},
     "Videos": {".mp4", ".mov", ".avi", ".mkv", ".3gp", ".wmv", ".webm"},
@@ -65,6 +67,7 @@ class Entry:
     relative: Path
     size: int
     category: str
+    recovered = False       # lo cambian los archivos leídos directamente del disco
 
 
 @dataclass(frozen=True)
@@ -93,7 +96,7 @@ class SaveResult:
     report_error: str = ""
 
     def __getitem__(self, status: str) -> int:
-        return self.counts[status]
+        return self.counts.get(status, 0)
 
 
 def explain(exc: BaseException) -> str:
@@ -283,42 +286,32 @@ def _write_all(output: io.FileIO, block: bytes) -> None:
         view = view[output.write(view):]
 
 
-def _copy_once(entry: Entry, target: Path, stop: Event,
-               advance: Callable[[int], None] | None) -> tuple[Path, str]:
+def store(chunks: Iterable[bytes], target: Path, stop: Event, advance: Callable[[int], None] | None,
+          finish: Callable[[Path], None]) -> tuple[Path, str]:
+    """Escribe un archivo nuevo, comprueba lo escrito y le da su nombre definitivo.
+
+    ``finish`` se llama con el archivo ya escrito y puede rechazarlo.
+    """
     if stop.is_set():
         raise InterruptedError("Operación cancelada")
-    before = os.lstat(system_path(entry.path))
-    if is_link(before) or not stat.S_ISREG(before.st_mode):
-        raise ValueError("El origen ya no es un archivo ordinario")
     partial = None
     digest = hashlib.sha256()
-    copied = 0
     try:
-        with open(system_path(entry.path), "rb", buffering=0) as source:
-            opened = os.fstat(source.fileno())
-            partial, output = _create_new(
-                target.with_name(f".arcalion-{n}.parcial") for n in range(10000))
-            with output:
-                while block := source.read(CHUNK):
-                    if stop.is_set():
-                        raise InterruptedError("Operación cancelada")
-                    _write_all(output, block)
-                    digest.update(block)
-                    copied += len(block)
-                    if advance:
-                        advance(len(block))
-                # Obliga al sistema a escribir ahora: así un disco lleno o
-                # desconectado se detecta antes de dar la copia por buena.
-                os.fsync(output.fileno())
-            after = os.fstat(source.fileno())
-        if copied != after.st_size or (opened.st_size, opened.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-            raise _Changed("El archivo cambió durante la copia")
+        partial, output = _create_new(target.with_name(f".arcalion-{n}.parcial") for n in range(10000))
+        with output:
+            for block in chunks:
+                if stop.is_set():
+                    raise InterruptedError("Operación cancelada")
+                _write_all(output, block)
+                digest.update(block)
+                if advance:
+                    advance(len(block))
+            # Obliga al sistema a escribir ahora: así un disco lleno o
+            # desconectado se detecta antes de dar la copia por buena.
+            os.fsync(output.fileno())
+        finish(partial)
         if file_hash(partial, stop, advance) != digest.hexdigest():
             raise OSError("La copia no coincide con el origen")
-        try:
-            os.utime(system_path(partial), ns=(after.st_atime_ns, after.st_mtime_ns))
-        except (OSError, OverflowError, ValueError):
-            pass  # El contenido está verificado; la fecha es secundaria.
         return _publish(partial, target), digest.hexdigest()
     except BaseException:
         if partial is not None:
@@ -326,8 +319,63 @@ def _copy_once(entry: Entry, target: Path, stop: Event,
         raise
 
 
+def set_date(path: Path, access_ns: int, modified_ns: int) -> None:
+    try:
+        os.utime(system_path(path), ns=(access_ns, modified_ns))
+    except (OSError, OverflowError, ValueError):
+        pass    # Lo importante es el contenido; la fecha es secundaria.
+
+
+def _copy_once(entry: Entry, target: Path, stop: Event,
+               advance: Callable[[int], None] | None) -> tuple[Path, str]:
+    before = os.lstat(system_path(entry.path))
+    if is_link(before) or not stat.S_ISREG(before.st_mode):
+        raise ValueError("El origen ya no es un archivo ordinario")
+    with open(system_path(entry.path), "rb", buffering=0) as source:
+        opened = os.fstat(source.fileno())
+        copied = 0
+
+        def chunks():
+            nonlocal copied
+            while block := source.read(CHUNK):
+                copied += len(block)
+                yield block
+
+        def finish(partial: Path) -> None:
+            after = os.fstat(source.fileno())
+            if copied != after.st_size or (opened.st_size, opened.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise _Changed("El archivo cambió durante la copia")
+            set_date(partial, after.st_atime_ns, after.st_mtime_ns)
+
+        return store(chunks(), target, stop, advance, finish)
+
+
+_FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?$")
+
+
+def safe_name(name: str) -> str:
+    """Nombre que admite cualquier sistema de destino."""
+    name = _FORBIDDEN.sub("_", name.encode("utf-8", "replace").decode("utf-8")).rstrip(". ")
+    if _RESERVED.match(name):
+        name = "_" + name
+    while len(name.encode("utf-8")) > 200:
+        suffix = Path(name).suffix if len(Path(name).suffix) < 20 else ""
+        name = name[:len(name) - len(suffix) - 1] + suffix
+    return name or "_"
+
+
+def _copy_to(entry: Entry, target: Path, stop: Event, advance) -> tuple[Path, str]:
+    os.makedirs(system_path(target.parent), exist_ok=True)
+    try:
+        return _copy_once(entry, target, stop, advance)
+    except _Changed:
+        return _copy_once(entry, target, stop, advance)
+
+
 def _copy(entry: Entry, destination: Path, stop: Event,
-          advance: Callable[[int], None] | None = None) -> tuple[Path, str]:
+          advance: Callable[[int], None] | None = None) -> tuple[Path, str, str]:
+    """Copia un archivo. Devuelve su ruta, su suma y una advertencia si llegó dañado."""
     if entry.relative.is_absolute() or ".." in entry.relative.parts:
         raise ValueError("Ruta relativa inválida")
     # Sin esta comprobación, al desconectar una unidad se recrearía su carpeta
@@ -335,11 +383,17 @@ def _copy(entry: Entry, destination: Path, stop: Event,
     if not os.path.isdir(system_path(destination)):
         raise OSError("La carpeta de destino ya no está disponible")
     target = destination / entry.relative
-    os.makedirs(system_path(target.parent), exist_ok=True)
+    if entry.recovered:
+        os.makedirs(system_path(target.parent), exist_ok=True)
+        return entry.save(target, stop, advance)
     try:
-        return _copy_once(entry, target, stop, advance)
-    except _Changed:
-        return _copy_once(entry, target, stop, advance)
+        return *_copy_to(entry, target, stop, advance), ""
+    except OSError as exc:
+        # Linux y macOS permiten nombres como «12:30.jpg», que exFAT rechaza.
+        adapted = destination.joinpath(*map(safe_name, entry.relative.parts))
+        if exc.errno not in (errno.EINVAL, errno.EILSEQ) or adapted == target:
+            raise
+        return *_copy_to(entry, adapted, stop, advance), ""
 
 
 def copy_entry(entry: Entry, destination: Path, stop: Event) -> Path:
@@ -417,15 +471,17 @@ def copy_selected(entries: Iterable[Entry], destination: Path, stop: Event,
                     # los archivos más pequeños que todavía pueden salvarse.
                     if full and (free_space(destination) or 0) < entry.size:
                         raise OSError(errno.ENOSPC, "")
-                    copied, digest = _copy(entry, destination, stop, advance)
+                    copied, digest, detail = _copy(entry, destination, stop, advance)
                     target = str(copied)
+                    if detail:
+                        status = DAMAGED
                 except InterruptedError as exc:
                     status, detail = CANCELLED, str(exc)
                 except Exception as exc:
                     # Un archivo problemático no debe impedir guardar los demás.
                     status, detail = FAILED, explain(exc)
                     full = full or (isinstance(exc, OSError) and no_space(exc))
-            outcome.counts[status] += 1
+            outcome.counts[status] = outcome[status] + 1
             outcome.results.append(Result(entry, status, detail, target, digest))
             report.add([entry.path, target, status, detail, entry.size, digest], flush=status != CANCELLED)
             progress(index, status)

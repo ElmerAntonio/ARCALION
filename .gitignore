@@ -8,3 +8,9 @@ dist/
 .pytest_cache/
 .DS_Store
 Thumbs.db
+
+# Imágenes de disco y copias personales
+*.img
+*.dd
+*.iso
+Arcalion 20*/

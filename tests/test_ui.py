@@ -1,4 +1,5 @@
 """Pruebas de la interfaz real. Se omiten si no hay Tkinter o pantalla."""
+import lzma
 import shutil
 import tempfile
 import time
@@ -17,7 +18,10 @@ except tk.TclError as exc:
     raise unittest.SkipTest(f"No hay pantalla: {exc}")
 
 
-class InterfaceTests(unittest.TestCase):
+IMAGES = Path(__file__).parent / "discos"
+
+
+class Base(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
@@ -27,7 +31,9 @@ class InterfaceTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"contenido")
         self.win = tk.Tk()
-        self.app = ui.App(self.win)
+        with mock.patch.object(ui, "drives", return_value=[]):
+            self.app = ui.App(self.win)
+            time.sleep(0.05)
         self.addCleanup(self.destroy)
         self.app.parent = self.root / "destino"
         self.app.show_destination()
@@ -61,6 +67,8 @@ class InterfaceTests(unittest.TestCase):
         self.app.start_copy()
         self.wait(lambda: not self.app.busy)
 
+
+class InterfaceTests(Base):
     def test_choose_select_and_save(self):
         self.load()
         self.assertEqual(self.app.go.cget("text"), "Guardar 3 archivos")
@@ -165,6 +173,77 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(ui.files_label(1200), "1,200 archivos")
         self.assertEqual(len(ui.shorten("a" * 200, 50)), 50)
         self.assertEqual(ui.printable("a\udcf1\nb"), "a?�b")
+
+
+class RecoveryInterfaceTests(Base):
+    """La misma ventana, con una unidad simulada."""
+
+    def recover(self, name, mount="", deep=False):
+        path = self.root / f"{name}.img"
+        path.write_bytes(lzma.decompress((IMAGES / f"{name}.img.xz").read_bytes()))
+        self.app.recover(ui.Drive(str(path), "Memoria", path.stat().st_size, mount=mount), deep)
+        self.wait(lambda: not self.app.busy)
+
+    def test_recover_and_save(self):
+        self.recover("fat32-borrados", mount="E:/")
+        self.assertEqual({e.relative.parts[0] for e in self.app.model.chosen()}, {"Borrados"})
+        self.save()
+        self.assertEqual(self.app.outcome.counts["Verificado"], 7)
+        self.assertTrue((self.app.outcome.destination / "Borrados/Documentos/carta.docx").exists())
+
+    def test_everything_is_selected_when_the_drive_cannot_be_opened(self):
+        self.recover("fat32-borrados")
+        self.assertEqual(self.app.model.selected_count, 9)
+
+    def test_hopeless_files_are_shown_but_not_selected(self):
+        self.recover("ntfs-ocupado", mount="E:/")
+        self.assertIn("muy dañados o perdidos", self.app.status.get())
+        self.assertTrue(all(ui.can_be_saved(e) for e in self.app.model.chosen()))
+
+    def test_deep_search_is_offered_once(self):
+        self.recover("fat32-formateado")
+        self.assertTrue(self.app.deep_btn.winfo_manager())
+        self.app.start_deep()
+        self.wait(lambda: not self.app.busy)
+        self.assertFalse(self.app.deep_btn.winfo_manager())
+        self.assertEqual(self.app.model.selected_count, 9)
+
+    def test_never_saves_on_the_drive_being_recovered(self):
+        self.recover("fat32-borrados")
+        for answer, dialog in ((True, "showinfo"), (None, "askyesno")):
+            self.app.same = None
+            with mock.patch.object(ui, "same_drive", return_value=answer), \
+                    mock.patch.object(ui.messagebox, dialog, return_value=False) as message, \
+                    mock.patch.object(self.app, "choose_destination"):
+                self.app.start_copy()
+            message.assert_called_once()
+            self.assertFalse(self.app.busy)
+        self.assertFalse((self.root / "destino").exists())
+
+    def test_asks_for_permission(self):
+        drive = ui.Drive("X", "Disco", 0)
+        with mock.patch.object(ui, "Source", side_effect=PermissionError), \
+                mock.patch.object(ui, "restart_as_admin", return_value=False), \
+                mock.patch.object(ui.messagebox, "askokcancel", return_value=True) as windows, \
+                mock.patch.object(ui.messagebox, "showinfo") as others:
+            self.app.recover(drive)
+            self.wait(lambda: not self.app.busy)
+        self.assertEqual(windows.call_count + others.call_count, 1)
+        self.assertTrue(self.app.home.winfo_manager())
+
+    def test_drive_cards(self):
+        self.app.show_drives([ui.Drive("a", "Memoria", 1, mount="E:/"), ui.Drive("b", "Disco", 1, whole=True)])
+        texts = [w.cget("text") for card in self.app.cards.winfo_children() for w in card.winfo_children()
+                 if isinstance(w, ui.theme.Button)]
+        self.assertEqual(texts, ["Recuperar borrados", "Copiar archivos", "Recuperar borrados"])
+
+    def test_buttons_work_with_the_keyboard(self):
+        pressed = []
+        button = self.app.button(self.win, "Probar", lambda: pressed.append(1))
+        button.invoke()
+        button.configure(state="disabled")
+        button.invoke()
+        self.assertEqual(pressed, [1])
 
 
 if __name__ == "__main__":
