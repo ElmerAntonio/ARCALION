@@ -10,12 +10,24 @@ La primera versión trabaja con archivos y carpetas que el sistema operativo ya 
 
 ## Estado actual
 
-- Python 3.10 o posterior y Tkinter, sin dependencias externas para ejecutar.
-- arcalion/core.py contiene el catálogo, la copia verificada y el informe CSV.
-- arcalion/ui.py contiene la interfaz, los filtros y la selección.
-- arcalion/__main__.py permite ejecutar la aplicación.
-- tests/test_core.py contiene tres pruebas de catálogo, copia, cancelación y conservación de destinos.
-- README.md documenta el uso y los límites. Se comprobó el arranque de la interfaz en Windows. La interfaz aún requiere pruebas en macOS y Linux.
+Versión 0.2.0. Python 3.10 o posterior y Tkinter, sin dependencias externas para ejecutar.
+
+- arcalion/core.py: catálogo, avisos, copia verificada e informe CSV.
+- arcalion/model.py: selección, filtros y recuentos por carpeta. No depende de Tkinter.
+- arcalion/folders.py: carpeta Documentos real en cada sistema y apertura de carpetas.
+- arcalion/ui.py: interfaz. Los hilos de trabajo nunca tocan Tkinter; se comunican por self.events y self.work.
+- arcalion/__main__.py: punto de entrada.
+- tests/: 58 pruebas de núcleo, modelo, carpetas e interfaz.
+- README.md documenta el uso y los límites. VALIDACION.md recoge qué se probó en cada sistema.
+
+## Decisiones que conviene mantener
+
+- La lista solo crea filas de las carpetas desplegadas, en bloques de 500. No insertes todo el catálogo en el Treeview.
+- Con un filtro activo, casillas y botones afectan solo a lo visible. Los textos deben decirlo.
+- La copia usa un nombre .parcial y recibe el definitivo después de verificarse. En macOS y Linux se reserva antes el nombre, porque renombrar reemplaza sin avisar.
+- Usa system_path en toda operación de archivos de core.py: permite rutas de más de 260 caracteres en Windows.
+- Los archivos de OneDrive son puntos de reanálisis, pero no enlaces. No los excluyas (ver is_link).
+- Un fallo en un archivo o en el informe no detiene los demás.
 
 ## Cómo trabajar
 
@@ -27,12 +39,12 @@ La primera versión trabaja con archivos y carpetas que el sistema operativo ya 
 
 ## Próximas prioridades
 
-1. Revisar la experiencia con catálogos grandes. Evitar que la interfaz se bloquee al mostrar o filtrar miles de archivos.
-2. Mejorar los avisos de lectura. Mostrar qué carpetas no se pudieron listar y permitir consultar los detalles sin interrumpir al usuario.
-3. Revisar la selección cuando hay filtros. Hacer evidente si una acción afecta a los resultados visibles o a todo el catálogo.
-4. Mejorar la cancelación y los informes. Probar interrupciones, destinos sin espacio, nombres repetidos y archivos que cambian durante la copia.
-5. Revisar la carpeta predeterminada de Documentos en cada sistema, incluidas ubicaciones redirigidas.
-6. Añadir pruebas automatizadas para los casos anteriores y documentar una validación manual en Windows, macOS y Linux.
+1. Completar VALIDACION.md en Windows, macOS y Linux reales, con unidades USB y FAT o exFAT.
+2. Adaptar nombres que el destino no admite, por ejemplo «12:30.jpg» de Linux o macOS a exFAT. Hoy se anotan como fallo.
+3. Avisar antes de guardar cuando haya archivos que solo están en la nube y deban descargarse.
+4. Valorar ordenar por tamaño o fecha, y una vista previa de imágenes.
+5. Preparar un ejecutable por sistema para usar Arcalion sin instalar Python.
+6. Elegir una licencia. Es decisión del propietario.
 
 ## Criterios de experiencia
 
