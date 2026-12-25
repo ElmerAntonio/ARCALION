@@ -9,8 +9,12 @@ Versión 0.6.0, 25 de diciembre de 2026, salvo donde se indica otra.
 | Linux, Python 3.10, 3.12 y 3.14 con pantalla virtual | 181 pruebas, 2 omitidas por ser exclusivas de Windows |
 | Python 3.12 para Windows sobre Wine 9 | 181 pruebas, 3 omitidas: 2 de enlaces simbólicos y 1 exclusiva de Linux |
 | Windows 11 real, Python 3.13.6, versión 0.5.1 | 152 pruebas, 3 omitidas. Lo ejecutó Codex |
-| Windows 11 real, versión 0.6.0 | Pendiente |
-| macOS | Pendiente |
+| Windows real, en los servidores de GitHub, Python 3.10 y 3.13 | 181 pruebas, 1 omitida por ser exclusiva de Linux |
+| macOS real, en los servidores de GitHub, Python 3.10 | 181 pruebas, 3 omitidas por ser exclusivas de Windows o Linux |
+| Linux, en los servidores de GitHub, Python 3.10 y 3.13 | 181 pruebas, 2 omitidas por ser exclusivas de Windows |
+| Windows 11 del propietario, versión 0.6.0 | Pendiente |
+
+Las pruebas se repiten solas con cada cambio: el [resultado más reciente](https://github.com/ElmerAntonio/ARCALION/actions/workflows/pruebas.yml) es público. Usan discos virtuales. No comprueban unidades reales ni la ventana de permiso de administrador.
 
 Wine imita Windows, pero no lo sustituye. No permite comprobar la lectura directa de unidades, el permiso de administrador, OneDrive, el antivirus ni las pantallas con escala.
 

@@ -12,7 +12,7 @@
 
 > **Just deleted something?** Stop using that drive now and do not install anything on it. Every new file may overwrite the one you lost.
 
-> **Early project (version 0.6).** It works on virtual disks, but still needs testing on real drives and on macOS. Recovery is never guaranteed. The interface is in Spanish only for now.
+> **Early project (version 0.6).** Its tests pass on Windows, macOS and Linux with virtual disks, but it still needs testing on real drives. Recovery is never guaranteed. The interface is in Spanish only for now.
 
 ## Features
 

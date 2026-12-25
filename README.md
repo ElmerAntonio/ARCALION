@@ -12,7 +12,7 @@
 
 > **¿Acabas de borrar algo?** Deja de usar esa unidad ahora mismo y no instales nada en ella. Cada archivo nuevo puede ocupar el lugar del que perdiste.
 
-> **Proyecto joven (versión 0.6).** Funciona en discos virtuales, pero le faltan pruebas con unidades reales y en macOS. No garantiza la recuperación. [Mira qué está probado y qué no](VALIDACION.md).
+> **Proyecto joven (versión 0.6).** Sus pruebas pasan en Windows, macOS y Linux con discos virtuales, pero falta probarlo con unidades reales. No garantiza la recuperación. [Mira qué está probado y qué no](VALIDACION.md).
 
 ## Qué hace
 
