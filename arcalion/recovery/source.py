@@ -34,20 +34,40 @@ class Source:
 
     def __init__(self, path: str):
         self.path = str(path)
+        self._open()
+        self.bad: list[tuple[int, int]] = []    # tramos ilegibles: inicio y fin
+        self._lock = threading.RLock()
+        self._cache: OrderedDict[int, bytes] = OrderedDict()
+
+    def _open(self) -> None:
         self._file = open(self.path, "rb", buffering=0)
         try:
             self.size = _device_size(self._file)
         except BaseException:
             self._file.close()
             raise
-        self.bad: list[tuple[int, int]] = []    # tramos ilegibles: inicio y fin
-        self._lock = threading.RLock()
-        self._cache: OrderedDict[int, bytes] = OrderedDict()
+
+    def _shut(self) -> None:
+        self._file.close()
 
     def close(self) -> None:
         with self._lock:
-            self._file.close()
+            self._shut()
             self._cache.clear()
+
+    def attempt(self, offset: int, length: int) -> bytes | None:
+        """Un solo intento de lectura, sin insistir. None si el tramo tiene errores."""
+        with self._lock:
+            try:
+                return self._exact(offset, min(length, self.size - offset))
+            except OSError as exc:
+                self._gone(exc)
+                return None
+
+    @staticmethod
+    def _gone(exc: OSError) -> None:
+        if exc.errno in (errno.ENODEV, errno.ENXIO, errno.EBADF) or getattr(exc, "winerror", None) in _GONE:
+            raise DeviceGone(exc.errno, "La unidad se desconectó") from exc
 
     def __enter__(self) -> Source:
         return self
@@ -87,8 +107,7 @@ class Source:
         try:
             return self._exact(offset, length)
         except OSError as exc:
-            if exc.errno in (errno.ENODEV, errno.ENXIO, errno.EBADF) or getattr(exc, "winerror", None) in _GONE:
-                raise DeviceGone(exc.errno, "La unidad se desconectó") from exc
+            self._gone(exc)
             if length <= RETRY:
                 self._mark_bad(offset, offset + length)
                 return bytes(length)

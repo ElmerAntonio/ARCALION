@@ -1,0 +1,67 @@
+name: Resultado de una prueba
+description: Cuenta cómo funcionó en tu equipo, también si todo salió bien
+title: "[Prueba] "
+labels: ["prueba"]
+body:
+  - type: markdown
+    attributes:
+      value: "**No incluyas datos personales**: ni imágenes de discos reales, ni archivos recuperados, ni nombres o números de serie. English is welcome."
+  - type: dropdown
+    id: sistema
+    attributes:
+      label: "Sistema"
+      options:
+        - "Windows 11"
+        - "Windows 10"
+        - "macOS"
+        - "Linux"
+        - "Otro"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Versión de Arcalion y de Python"
+      description: "Por ejemplo: 0.6.0 y Python 3.13"
+    validations:
+      required: true
+  - type: dropdown
+    id: formato
+    attributes:
+      label: "Formato de la unidad"
+      options:
+        - "NTFS"
+        - "exFAT"
+        - "FAT32"
+        - "ext4"
+        - "Otro o no lo sé"
+    validations:
+      required: true
+  - type: dropdown
+    id: nivel
+    attributes:
+      label: "Nivel usado"
+      options:
+        - "Rápido"
+        - "Completo"
+        - "Exhaustivo"
+    validations:
+      required: true
+  - type: textarea
+    id: caso
+    attributes:
+      label: "Qué hiciste"
+      description: "Borrar archivos, formatear, etc. y cuántos archivos eran"
+    validations:
+      required: true
+  - type: textarea
+    id: resultado
+    attributes:
+      label: "Qué se recuperó"
+      description: "Cuántos, si abrían bien y qué estado mostraban"
+    validations:
+      required: true
+  - type: input
+    id: tiempo
+    attributes:
+      label: "Tamaño de la unidad y tiempo que tardó"

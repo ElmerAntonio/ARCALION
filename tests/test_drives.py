@@ -10,6 +10,14 @@ from arcalion import drives
 
 
 class DriveTests(unittest.TestCase):
+    def test_frozen_admin_restart_uses_the_bundled_executable(self):
+        args = ["--unidad", "\\\\.\\E:", "normal", "0"]
+        with mock.patch.object(drives.sys, "frozen", True, create=True), \
+                mock.patch.object(drives.sys, "executable", r"C:\Arcalion\Arcalion.exe"):
+            program, parameters = drives._admin_command(args)
+        self.assertEqual(program, r"C:\Arcalion\Arcalion.exe")
+        self.assertEqual(parameters, drives.subprocess.list2cmdline(args))
+
     def test_linux_listing(self):
         listing = {"blockdevices": [
             {"path": "/dev/sda", "size": 1000, "type": "disk", "model": "Disco", "rm": False, "children": [

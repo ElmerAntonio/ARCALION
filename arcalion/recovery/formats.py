@@ -600,9 +600,37 @@ def looks_right(extension: str, start: bytes) -> bool | None:
     return matcher(start) is not None
 
 
+# Extensiones normales de cada tipo de contenido.
+_FAMILY = {jpeg: ("jpg", "jpeg", "jpe", "jfif", "mpo"), png: ("png", "apng"), gif: ("gif",), riff: ("wav", "avi", "webp"),
+           pdf: ("pdf", "ai"), mp4: ("mp4", "mov", "m4a", "m4v", "m4b", "heic", "heif", "avif", "3gp", "3g2", "cr3", "qt", "insv"),
+           rtf: ("rtf", "doc"), tiff: ("tif", "tiff", "cr2", "nef", "dng", "arw", "orf", "rw2", "pef", "srw"),
+           matroska: ("mkv", "webm", "mka"), asf: ("wmv", "wma", "asf"), seven_zip: ("7z",), rar: ("rar", "cbr"),
+           zipped: ("zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "apk", "jar"),
+           ole: ("doc", "xls", "ppt", "msg")}
+_GENERIC = (zipped, ole)    # contenedores que usan muchos programas con extensiones propias
+
+
+def disguise(name: str, start: bytes) -> str:
+    """Tipo real de un archivo cuya extensión anuncia otra cosa, o texto vacío."""
+    extension = name.rpartition(".")[2].lower() if "." in name else ""
+    measure = matcher(start)
+    if measure not in _FAMILY or extension in _FAMILY[measure]:
+        return ""
+    if measure in _GENERIC and extension not in KNOWN | {"txt", "csv", "dat", "bin", "log", "dll", "exe"}:
+        return ""
+    return _FAMILY[measure][0]
+
+
+TEXTS = {"txt", "csv", "html", "htm", "xml", "json", "md", "log", "ini", "rtf", "py", "js", "css", "sql", "srt"}
+
+
 def check(r: Reader, extension: str) -> str:
     """Motivo por el que un archivo recuperado parece dañado, o texto vacío."""
     extension = extension.lower().lstrip(".")
+    if extension in TEXTS and r.read(0, 2) not in (b"\xff\xfe", b"\xfe\xff"):
+        # Un texto no lleva ceros: 64 seguidos son un tramo vaciado.
+        if any(bytes(64) in r.read(at, MB + 64) for at in range(0, min(r.size, 64 * MB), MB)):
+            return "Tiene tramos vacíos"
     if extension not in KNOWN or not r.size:
         return ""
     measure = matcher(r.read(0, 32))

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problema de seguridad
+    url: https://github.com/ElmerAntonio/ARCALION/security/advisories/new
+    about: Avisa en privado, sin abrir una incidencia pública.

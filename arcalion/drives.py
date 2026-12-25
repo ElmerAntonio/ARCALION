@@ -4,12 +4,15 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shlex
+import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .core import existing
+from .folders import outside_env
 
 
 @dataclass(frozen=True)
@@ -21,12 +24,14 @@ class Drive:
     mount: str = ""         # carpeta donde se ve su contenido
     removable: bool = False
     whole: bool = False     # disco completo, con todas sus particiones
+    serial: str = ""
+    used: float = 0         # parte ocupada, de 0 a 1
 
 
 def _run(*command: str) -> bytes:
     # LC_ALL fija el idioma de la respuesta.
     return subprocess.run(command, capture_output=True, timeout=20, check=True,
-                          env={**os.environ, "LC_ALL": "C"}).stdout
+                          env={**outside_env(), "LC_ALL": "C"}).stdout
 
 
 def drives() -> list[Drive]:
@@ -35,7 +40,16 @@ def drives() -> list[Drive]:
         found = {"win32": _windows, "darwin": _mac}.get(sys.platform, _linux)()
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, AttributeError):
         found = []
+    found = [replace(drive, used=_used(drive.mount)) if drive.mount else drive for drive in found]
     return sorted(found, key=lambda d: (d.whole, not d.removable, d.name.casefold()))
+
+
+def _used(mount: str) -> float:
+    try:
+        usage = shutil.disk_usage(mount)
+        return usage.used / usage.total if usage.total else 0
+    except OSError:
+        return 0
 
 
 # Windows
@@ -66,6 +80,12 @@ def _query(device: str, code: int, size: int, data: bytes = b"") -> bytes:
         kernel.CloseHandle(handle)
 
 
+def _property(about: bytes, at: int) -> str:
+    """Texto de la descripción de un dispositivo: 16 es el modelo y 24 la serie."""
+    start = int.from_bytes(about[at:at + 4], "little") if len(about) >= 36 else 0
+    return about[start:].split(b"\0")[0].decode("ascii", "ignore").strip() if 0 < start < len(about) else ""
+
+
 def _windows() -> list[Drive]:
     import ctypes
     kernel = _kernel()
@@ -87,32 +107,31 @@ def _windows() -> list[Drive]:
             continue            # lector vacío
         name = label.value or {2: "Unidad extraíble", 5: "Disco óptico"}.get(kind, "Disco local")
         found.append(Drive("\\\\.\\" + letter, f"{name} ({letter})", length, system.value if ready else "",
-                           letter + "\\" if ready else "", kind != 3))
+                           letter + "\\" if ready else "", kind != 3,
+                           serial=_property(_query("\\\\.\\" + letter, 0x2D1400, 1024, bytes(12)), 24)))
     for number in range(32):
         device = f"\\\\.\\PhysicalDrive{number}"
         shape = _query(device, 0x700A0, 256)        # IOCTL_DISK_GET_DRIVE_GEOMETRY_EX
         if len(shape) < 32:
             continue
         about = _query(device, 0x2D1400, 1024, bytes(12))      # IOCTL_STORAGE_QUERY_PROPERTY
-        model = ""
-        if len(about) >= 36:
-            start = int.from_bytes(about[16:20], "little")
-            model = about[start:].split(b"\0")[0].decode("ascii", "ignore").strip() if start else ""
+        model = _property(about, 16)
         found.append(Drive(device, model or f"Disco {number}", int.from_bytes(shape[24:32], "little"),
-                           removable=len(about) > 10 and bool(about[10]), whole=True))
+                           removable=len(about) > 10 and bool(about[10]), whole=True, serial=_property(about, 24)))
     return found
 
 
 # Linux
 
 def _linux() -> list[Drive]:
-    raw = json.loads(_run("lsblk", "-J", "-b", "-o", "PATH,SIZE,TYPE,FSTYPE,LABEL,MODEL,RM,HOTPLUG,MOUNTPOINT"))
+    raw = json.loads(_run("lsblk", "-J", "-b", "-o", "PATH,SIZE,TYPE,FSTYPE,LABEL,MODEL,SERIAL,RM,HOTPLUG,MOUNTPOINT"))
     found = []
 
-    def visit(node: dict, model: str, removable: bool) -> None:
+    def visit(node: dict, model: str, removable: bool, serial: str) -> None:
         kind, size = node.get("type"), int(node.get("size") or 0)
         children = node.get("children") or []
         model = (node.get("model") or model or "").strip()
+        serial = (node.get("serial") or serial or "").strip()
         removable = removable or str(node.get("rm")) in ("True", "1") or str(node.get("hotplug")) in ("True", "1")
         system = node.get("fstype") or ""
         mount = node.get("mountpoint") or ""
@@ -120,12 +139,12 @@ def _linux() -> list[Drive]:
                 and not node["path"].startswith("/dev/zram"):
             whole = kind == "disk" and bool(children or not system and not mount)
             name = node.get("label") or (model if whole or kind == "disk" else "") or Path(node["path"]).name
-            found.append(Drive(node["path"], name, size, system, mount if mount.startswith("/") else "", removable, whole))
+            found.append(Drive(node["path"], name, size, system, mount if mount.startswith("/") else "", removable, whole, serial))
         for child in children:
-            visit(child, model, removable)
+            visit(child, model, removable, serial)
 
     for node in raw.get("blockdevices", []):
-        visit(node, "", False)
+        visit(node, "", False, "")
     return found
 
 
@@ -215,13 +234,31 @@ def same_drive(device: str, folder: Path) -> bool | None:
 
 # Permisos
 
-def restart_as_admin(device: str) -> bool:
-    """Abre Arcalion con permiso de administrador en Windows. Falso si la persona no acepta."""
-    import ctypes
+def _admin_command(arguments: list[str]) -> tuple[str, str]:
+    """Devuelve programa y argumentos para reiniciar Python o una app empaquetada."""
+    if getattr(sys, "frozen", False):
+        return sys.executable, subprocess.list2cmdline(arguments)
     program = str(Path(sys.executable).with_name("pythonw.exe"))
     if not os.path.exists(program):
         program = sys.executable
-    result = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", program, subprocess.list2cmdline(["-m", "arcalion", "--unidad", device]),
-        str(Path(__file__).resolve().parent.parent), 1)
-    return result > 32
+    return program, subprocess.list2cmdline(["-m", "arcalion", *arguments])
+
+
+def terminal_command() -> str:
+    """Lo que hay que escribir en macOS o Linux para abrir Arcalion con permiso."""
+    if getattr(sys, "frozen", False):
+        return f"sudo {shlex.quote(sys.executable)}"
+    return f"sudo {Path(sys.executable).name} -m arcalion"
+
+
+def restart_as_admin(arguments: list[str]) -> bool:
+    """Abre Arcalion con permiso de administrador en Windows. Falso si la persona no acepta."""
+    import ctypes
+    program, parameters = _admin_command(arguments)
+    folder = Path(program).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    # Avisa a PyInstaller de que es una copia independiente, que seguirá abierta cuando esta se cierre.
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    try:
+        return ctypes.windll.shell32.ShellExecuteW(None, "runas", program, parameters, str(folder), 1) > 32
+    finally:
+        os.environ.pop("PYINSTALLER_RESET_ENVIRONMENT", None)

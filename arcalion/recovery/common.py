@@ -28,6 +28,8 @@ class Item:
     quality: str = GOOD
     note: str = ""
     mtime: float | None = None
+    times: dict[str, float | None] = field(default_factory=dict)    # otras fechas
+    method: str = "Sistema de archivos"
 
     @property
     def size(self) -> int:
@@ -94,5 +96,8 @@ def stamp(*values: int) -> float | None:
         return None
 
 
-__all__ = ["Cancelled", "Clusters", "Extents", "FAIR", "GOOD", "Item", "LOST", "Listing", "Memory", "NotThis",
+CREATED, ACCESSED, CHANGED, ERASED = "Creado", "Accedido", "Metadatos cambiados", "Borrado"
+
+
+__all__ = ["ACCESSED", "CHANGED", "CREATED", "ERASED", "Cancelled", "Clusters", "Extents", "FAIR", "GOOD", "Item", "LOST", "Listing", "Memory", "NotThis",
            "POOR", "Window", "judge", "peek", "stamp"]

@@ -1,0 +1,41 @@
+name: Informar de un fallo
+description: Algo no funciona como debería
+title: "[Fallo] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**No incluyas datos personales**: ni imágenes de discos reales, ni archivos recuperados, ni nombres o números de serie. English is welcome."
+  - type: dropdown
+    id: sistema
+    attributes:
+      label: "Sistema"
+      options:
+        - "Windows 11"
+        - "Windows 10"
+        - "macOS"
+        - "Linux"
+        - "Otro"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Versión de Arcalion y de Python"
+      description: "Por ejemplo: 0.6.0 y Python 3.13"
+    validations:
+      required: true
+  - type: textarea
+    id: pasos
+    attributes:
+      label: "Cómo repetirlo"
+      description: "Paso a paso"
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: "Qué esperabas y qué ocurrió"
+      description: "Copia el mensaje de error si lo hay"
+    validations:
+      required: true

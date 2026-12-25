@@ -63,9 +63,25 @@ def documents(platform: str = sys.platform, home: Path | None = None) -> Path:
     return home
 
 
+def outside_env() -> dict[str, str]:
+    """Entorno para abrir programas del sistema.
+
+    En Linux, una aplicación empaquetada busca primero sus propias bibliotecas.
+    Los programas del sistema deben usar las suyas, o pueden fallar al abrirse.
+    """
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        for name in ("LD_LIBRARY_PATH", "LIBPATH"):
+            original = env.pop(name + "_ORIG", None)
+            env.pop(name, None)
+            if original:
+                env[name] = original
+    return env
+
+
 def open_folder(folder: Path) -> None:
     if sys.platform == "win32":
         os.startfile(folder)
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=outside_env())

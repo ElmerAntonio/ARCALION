@@ -8,7 +8,7 @@ from __future__ import annotations
 import struct
 from typing import Callable
 
-from .common import LOST, POOR, Clusters, Extents, Item, Listing, Memory, NotThis, Window, judge
+from .common import ACCESSED, CHANGED, CREATED, ERASED, LOST, POOR, Clusters, Extents, Item, Listing, Memory, NotThis, Window, judge
 from .formats import b16, b32, u16, u32
 from .source import MB
 
@@ -73,6 +73,15 @@ class Ext:
     @staticmethod
     def _size(i: bytes) -> int:
         return u32(i, 4) | u32(i, 108) << 32
+
+    def occupied(self, offset: int) -> bool:
+        return self.map.used(offset // self.block - self.first)
+
+    def _times(self, i: bytes) -> dict[str, float]:
+        times = {ACCESSED: float(u32(i, 8)), CHANGED: float(u32(i, 12))}
+        if len(i) >= 148 and u16(i, 128) >= 20 and u32(i, 144):
+            times[CREATED] = float(u32(i, 144))
+        return times
 
     def _runs(self, i: bytes, old: dict[int, bytes] | None = None) -> list[tuple[int | None, int]]:
         """Tramos del archivo en bytes. ``old`` aporta bloques recuperados del diario."""
@@ -191,7 +200,7 @@ class Ext:
                 elif u16(child) & 0xF000 == FILE:
                     present.add(number)
                     listing.items.append(Item(self._folders[folder] + (name,), self._content(child), False,
-                                              mtime=float(u32(child, 16))))
+                                              mtime=float(u32(child, 16)), times=self._times(child)))
             tick(len(listing.items))
         self._deleted(listing, present)
         tick(len(listing.items))
@@ -318,7 +327,10 @@ class Ext:
             parts = path(number)
             if number not in parents:
                 parts = (LOST, f"archivo {number}")
-            item = Item(parts, content, True, mtime=float(u32(i, 16)))
+            item = Item(parts, content, True, mtime=float(u32(i, 16)), times=self._times(i))
+            now = self.inode(number)
+            if len(now) >= 128 and u32(now, 20):
+                item.times[ERASED] = float(u32(now, 20))
             if isinstance(content, Extents):
                 runs = [(start // self.block - self.first, length // self.block)
                         for start, length in content.runs if start is not None]

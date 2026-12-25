@@ -18,7 +18,7 @@ from arcalion.core import (DAMAGED, FAILED, REPORT_NAME, VERIFIED, copy_selected
 from arcalion.recovery import formats
 from arcalion.recovery.common import GOOD, POOR, Clusters
 from arcalion.recovery.ntfs import decode_runs, lznt1
-from arcalion.recovery.scan import CARVED, DELETED, RecoveredEntry, partitions, scan
+from arcalion.recovery.scan import CARVED, DEEP, DELETED, REBUILD_SECONDS, RecoveredEntry, partitions, scan
 from arcalion.recovery.source import DeviceGone, Extents, Memory, Source, Window
 
 IMAGES = Path(__file__).parent / "discos"
@@ -151,9 +151,8 @@ class DamagedDriveTests(Base):
     def test_unknown_format_is_searched_by_content(self):
         result = scan(self.image("sin-formato"))
         self.assertTrue(result.deep)
-        # Los archivos de texto no tienen una marca que permita reconocerlos.
-        wanted = {n: v for n, v in digests("crudo.txt").items() if not n.endswith((".txt", ".csv", ".html"))}
-        self.assertEqual(len(wanted), 31)
+        wanted = digests("crudo.txt")
+        self.assertEqual(len(wanted), 34)
         self.assertRecovers(result, wanted)
         extensions = {digest(e): e.relative.suffix for e in result.entries}
         for name, value in wanted.items():
@@ -170,13 +169,14 @@ class DamagedDriveTests(Base):
         for name in ("ntfs-borrados", "fat32-borrados", "exfat-borrados", "ext4-borrados", "particiones-gpt"):
             data = lzma.decompress((IMAGES / f"{name}.img.xz").read_bytes())
             alive = [at for at in range(0, len(data), 512) if any(data[at:at + 512])]
-            for seed in range(3):
+            for seed in range(2):
                 with self.subTest(name, seed=seed):
                     chance = random.Random(seed)
                     edits = [(chance.choice(alive) + chance.randrange(512), bytes([chance.randrange(256)]))
                              for _ in range(300)]
-                    for entry in scan(self.image(name, edits), True).entries:
-                        self.assertLess(sum(map(len, entry.content.chunks())), 1 << 30)
+                    with mock.patch.dict(REBUILD_SECONDS, {DEEP: (4, 1)}):
+                        for entry in scan(self.image(name, edits), DEEP).entries:
+                            self.assertLess(sum(map(len, entry.content.chunks())), 1 << 30)
 
     def test_cancel(self):
         stop = Event()

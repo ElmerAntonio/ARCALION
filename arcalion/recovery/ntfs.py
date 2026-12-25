@@ -5,7 +5,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
-from .common import FAIR, LOST, POOR, Clusters, Extents, Item, Listing, Memory, NotThis, Window, judge
+from .common import ACCESSED, CHANGED, CREATED, FAIR, LOST, POOR, Clusters, Extents, Item, Listing, Memory, NotThis, Window, judge
 from .formats import u16, u32, u64
 from .source import MB
 
@@ -22,6 +22,7 @@ class Record:
     links: int = 0
     names: list[tuple[int, int, int, str]] = field(default_factory=list)   # tipo, madre, secuencia, nombre
     mtime: float | None = None
+    times: dict[str, float] = field(default_factory=dict)
     data: list[tuple[int, int, int, int, list]] = field(default_factory=list)  # VCN, tamaño, unidad, marcas, tramos
     resident: bytes | None = None
 
@@ -197,8 +198,10 @@ class Ntfs:
     @staticmethod
     def _attribute(record: Record, kind: int, a: bytes) -> None:
         value = a[u16(a, 20):u16(a, 20) + u32(a, 16)] if not a[8] else b""
-        if kind == 0x10 and len(value) >= 16:
+        if kind == 0x10 and len(value) >= 32:
             record.mtime = u64(value, 8) / 10_000_000 - EPOCH
+            record.times = {name: u64(value, at) / 10_000_000 - EPOCH
+                            for name, at in ((CREATED, 0), (CHANGED, 16), (ACCESSED, 24))}
         elif kind == 0x30 and len(value) >= 66:
             parent = u64(value, 0)
             name = value[66:66 + value[64] * 2].decode("utf-16le", "replace")
@@ -255,6 +258,9 @@ class Ntfs:
         self.map = Clusters(b"".join(content.chunks()) if content else b"", self.count)
         return self._assemble(self.known, tick)
 
+    def occupied(self, offset: int) -> bool:
+        return self.map.used(offset // self.cluster)
+
     def _assemble(self, known: dict[int, Record], tick, prefix: tuple[str, ...] = (), lost: bool = False) -> Listing:
         listing = Listing()
         for record in known.values():       # une los registros que ocupan varias entradas
@@ -301,7 +307,7 @@ class Ntfs:
             _, parent, sequence, name = name_of(record)
             if name.startswith("$") and (parent == 11 or lost):
                 continue
-            item = Item(prefix + path(parent, sequence) + (name,), content, deleted, mtime=record.mtime)
+            item = Item(prefix + path(parent, sequence) + (name,), content, deleted, mtime=record.mtime, times=record.times)
             flags = record.data[0][3] if record.data else 0
             covered = sum(length for _, length in getattr(content, "runs", ()))
             if flags & 0x4000:

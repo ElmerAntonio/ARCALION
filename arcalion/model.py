@@ -11,6 +11,8 @@ from typing import Callable, Iterable, Sequence
 from .core import Entry
 
 ALL_KINDS = "Todos"
+NAME, SIZE, STATE = "nombre", "tamaño", "estado"
+RANKS = {"Buena": 0, "Regular": 1, "Mala": 2}
 
 
 def fold(text: str) -> str:
@@ -65,17 +67,18 @@ class Selection:
             folder.folders.sort(key=lambda child: fold(child.name))
             folder.files.sort(key=names.__getitem__)
         self._selected = bytearray(selected(entry) for entry in entries) if selected else bytearray(b"\x01") * len(entries)
-        self.query, self.kind = "", ALL_KINDS
+        self.query, self.kind, self.quality = "", ALL_KINDS, ""
+        self.order, self.backwards = NAME, False
         self.set_filter("", ALL_KINDS)
 
     # Filtro
 
     @property
     def filtered(self) -> bool:
-        return bool(self.query) or self.kind != ALL_KINDS
+        return bool(self.query or self.quality) or self.kind != ALL_KINDS
 
-    def set_filter(self, query: str, kind: str) -> None:
-        self.query, self.kind = fold(query.strip()), kind
+    def set_filter(self, query: str, kind: str, quality: str = "") -> None:
+        self.query, self.kind, self.quality = fold(query.strip()), kind, quality
         count = len(self.entries)
         if self.query:
             wanted = self.query
@@ -85,6 +88,10 @@ class Selection:
         if kind != ALL_KINDS:
             for index, entry in enumerate(self.entries):
                 if entry.category != kind:
+                    self._visible[index] = 0
+        if quality:
+            for index, entry in enumerate(self.entries):
+                if entry.quality != quality:
                     self._visible[index] = 0
         self._recount()
 
@@ -120,8 +127,22 @@ class Selection:
 
     def children(self, folder: Folder) -> list[Folder | int]:
         """Contenido visible de una carpeta: primero carpetas, después archivos."""
-        return [child for child in folder.folders if child.visible] \
-            + [index for index in folder.files if self._visible[index]]
+        folders = [child for child in folder.folders if child.visible]
+        files = [index for index in folder.files if self._visible[index]]
+        if self.order == SIZE:
+            folders.sort(key=lambda child: child.visible_size, reverse=self.backwards)
+            files.sort(key=lambda index: self.entries[index].size, reverse=self.backwards)
+        elif self.order == STATE:
+            files.sort(key=lambda index: RANKS.get(getattr(self.entries[index], "quality", ""), 0), reverse=self.backwards)
+        elif self.backwards:
+            folders.reverse()
+            files.reverse()
+        return folders + files
+
+    def sort(self, order: str) -> None:
+        """Ordena por una columna. Repetirla invierte el orden; por tamaño, primero lo mayor."""
+        self.backwards = not self.backwards if order == self.order else order == SIZE
+        self.order = order
 
     def state(self, item: Folder | int) -> bool | None:
         """Verdadero, falso o None si la carpeta está seleccionada en parte."""

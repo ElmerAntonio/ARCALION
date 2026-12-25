@@ -1,9 +1,10 @@
 """exFAT: tarjetas SDXC y memorias USB grandes."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Callable
 
-from .common import FAIR, Clusters, Extents, Item, Listing, NotThis, Window, judge, stamp
+from .common import ACCESSED, CREATED, FAIR, Clusters, Extents, Item, Listing, NotThis, Window, judge, stamp
 from .formats import u16, u32, u64
 
 
@@ -13,6 +14,18 @@ def checksum(raw: bytes) -> int:
         if position not in (2, 3):
             value = ((value & 1) << 15 | value >> 1) + byte & 0xFFFF
     return value
+
+
+def _date(t: int, zone: int) -> float | None:
+    """Fecha de exFAT. Si guarda la diferencia con UTC, se respeta."""
+    values = 1980 + (t >> 25), t >> 21 & 15, t >> 16 & 31, t >> 11 & 31, t >> 5 & 63, min(59, (t & 31) * 2)
+    if not zone & 0x80:
+        return stamp(*values)
+    quarters = (zone & 0x7F) - (128 if zone & 0x40 else 0)
+    try:
+        return datetime(*values, tzinfo=timezone.utc).timestamp() - quarters * 900
+    except ValueError:
+        return None
 
 
 class ExFat:
@@ -76,6 +89,9 @@ class ExFat:
         self._walk([(raw, (), False)])
         return self.listing
 
+    def occupied(self, offset: int) -> bool:
+        return self.map.used((offset - self.data_at) // self.cluster)
+
     def _used(self, start: int, count: int) -> int:
         return self.map.used_in(start - 2, count)
 
@@ -120,9 +136,8 @@ class ExFat:
             return
         if valid < size:        # lo que falta por escribir se lee como ceros
             content.runs = _cut(content.runs, valid) + [(None, size - valid)]
-        t = u32(group, 12)
-        item = Item(parts + (name,), content, deleted, mtime=stamp(
-            1980 + (t >> 25), t >> 21 & 15, t >> 16 & 31, t >> 11 & 31, t >> 5 & 63, min(59, (t & 31) * 2)))
+        item = Item(parts + (name,), content, deleted, mtime=_date(u32(group, 12), group[23]),
+                    times={CREATED: _date(u32(group, 8), group[22]), ACCESSED: _date(u32(group, 16), group[24])})
         if deleted:
             reused = sum(self._used((start - self.data_at) // self.cluster + 2, -(-length // self.cluster))
                          for start, length in content.runs if start is not None)

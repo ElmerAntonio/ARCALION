@@ -1,0 +1,78 @@
+name: Paquetes
+
+# Crea un programa para cada sistema y lo comprueba con datos inventados.
+# Con una etiqueta vX.Y.Z prepara además un borrador de versión, que una
+# persona debe revisar y publicar.
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paquete:
+    name: ${{ matrix.nombre }}
+    runs-on: ${{ matrix.sistema }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {sistema: windows-latest, nombre: Arcalion-Windows}
+          - {sistema: macos-latest, nombre: Arcalion-macOS}
+          - {sistema: ubuntu-22.04, nombre: Arcalion-Linux}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "pyinstaller>=6.9,<7"
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb python3-tk
+          xvfb-run -a python build.py
+          cp LICENSE dist/Arcalion/
+          tar -C dist -czf ${{ matrix.nombre }}.tar.gz Arcalion
+      - name: macOS
+        if: runner.os == 'macOS'
+        run: |
+          python build.py
+          ditto -c -k --keepParent dist/Arcalion.app ${{ matrix.nombre }}.zip
+      - name: Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python build.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item LICENSE dist/Arcalion/
+          Compress-Archive dist/Arcalion ${{ matrix.nombre }}.zip
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.nombre }}
+          path: ${{ matrix.nombre }}.*
+          if-no-files-found: error
+
+  borrador:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: paquete
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: paquetes
+          merge-multiple: true
+      - name: Preparar borrador de versión
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ETIQUETA: ${{ github.ref_name }}
+        run: |
+          cd paquetes
+          sha256sum * > SHA256SUMS.txt
+          gh release create "$ETIQUETA" * --repo "$GITHUB_REPOSITORY" --draft --prerelease --title "Arcalion $ETIQUETA" --notes "Consulta CHANGELOG.md y VALIDACION.md. Los paquetes no están firmados."

@@ -5,8 +5,12 @@ import sys
 from array import array
 from typing import Callable
 
-from .common import FAIR, Extents, Item, Listing, NotThis, Window, judge, stamp
+from .common import ACCESSED, CREATED, FAIR, Extents, Item, Listing, NotThis, Window, judge, stamp
 from .formats import looks_right, u16, u32
+
+
+def _date(day: int, when: int) -> float | None:
+    return stamp(1980 + (day >> 9), day >> 5 & 15, day & 31, when >> 11, when >> 5 & 63, min(59, (when & 31) * 2))
 
 
 class Fat:
@@ -72,6 +76,9 @@ class Fat:
 
     def used(self, cluster: int) -> bool:
         return self.next(cluster) != 0
+
+    def occupied(self, offset: int) -> bool:
+        return self.used((offset - self.data_at) // self.cluster + 2)
 
     def at(self, cluster: int) -> int:
         return self.data_at + (cluster - 2) * self.cluster
@@ -185,11 +192,11 @@ class Fat:
 
     def _file(self, entry: bytes, name: str, parts: tuple[str, ...], first: int, size: int, deleted: bool) -> None:
         blocks = -(-size // self.cluster)
-        when, day = u16(entry, 22), u16(entry, 24)
-        mtime = stamp(1980 + (day >> 9), day >> 5 & 15, day & 31, when >> 11, when >> 5 & 63, min(59, (when & 31) * 2))
+        mtime = _date(u16(entry, 24), u16(entry, 22))
+        times = {CREATED: _date(u16(entry, 16), u16(entry, 14)), ACCESSED: _date(u16(entry, 18), 0)}
         if not deleted:
             clusters = self.chain(first, blocks)
-            item = Item(parts + (name,), Extents(self.volume, self._runs(clusters), size), False, mtime=mtime)
+            item = Item(parts + (name,), Extents(self.volume, self._runs(clusters), size), False, mtime=mtime, times=times)
             if len(clusters) < blocks:
                 item.quality, item.note = FAIR, "Falta parte de su ubicación en el disco"
             self.listing.items.append(item)
@@ -215,7 +222,7 @@ class Fat:
                     clusters.append(cluster)
                 cluster += 1
         jumped = bool(clusters) and (clusters[-1] - first >= blocks or len(clusters) < blocks)
-        item = Item(parts + (name,), Extents(self.volume, self._runs(clusters), size), True, mtime=mtime)
+        item = Item(parts + (name,), Extents(self.volume, self._runs(clusters), size), True, mtime=mtime, times=times)
         judge(item, reused, blocks, not jumped and not doubt)
         self.listing.items.append(item)
 

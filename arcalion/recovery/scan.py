@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import struct
+import time
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,16 +10,23 @@ from threading import Event
 from typing import Callable
 
 from ..core import Entry, category, safe_name, set_date, store, system_path
-from .common import FAIR, GOOD, POOR, Cancelled, Extents, Item, Listing, NotThis, peek
+from .common import ERASED, FAIR, GOOD, POOR, Cancelled, Extents, Item, Listing, NotThis, peek
+from .bits import search_bits
 from .exfat import ExFat
 from .ext import Ext
 from .fat import Fat
-from .formats import SIGNATURES, check, u16, u32, u64
-from .ntfs import Ntfs
-from .source import MB, DeviceGone, Source, Window
+from .fragments import assemble_all
+from .formats import SIGNATURES, check, disguise, u16, u32, u64
+from .ntfs import EPOCH, Ntfs
+from .repair import Patched, repair
+from .source import MB, DeviceGone, Memory, Source, Window, head
+from .validators import validator_for
+from .words import Hit, Words, looks_like_text, text_kind
 
 SYSTEMS = (Ntfs, ExFat, Ext, Fat)
 DELETED, PRESENT, CARVED = "Borrados", "Disponibles", "Encontrados por contenido"
+RECYCLED = "En la papelera"
+QUICK, DEEP, BITS = 0, 1, 2      # minuciosidad de la búsqueda
 _ORDER = {GOOD: 0, FAIR: 1, POOR: 2}
 
 
@@ -30,6 +38,10 @@ class RecoveredEntry(Entry):
     quality: str = GOOD
     note: str = ""
     mtime: float | None = None
+    times: dict = field(default_factory=dict)
+    actual: str = ""            # tipo real, si no coincide con su extensión
+    method: str = ""
+    recycled: bool = False
     recovered = True
 
     def save(self, target: Path, stop: Event, advance) -> tuple[Path, str, str]:
@@ -64,9 +76,14 @@ class Scan:
     entries: list[RecoveredEntry] = field(default_factory=list)
     issues: list[tuple[str, str]] = field(default_factory=list)
     systems: list[str] = field(default_factory=list)
-    deep: bool = False
+    level: int = QUICK
+    hits: list[Hit] = field(default_factory=list)       # palabras buscadas
     complete: bool = True
     bad_bytes: int = 0
+
+    @property
+    def deep(self) -> bool:
+        return self.level >= DEEP
 
 
 # Particiones
@@ -178,7 +195,12 @@ _ATOMS = [item for item in SIGNATURES if item[1] == 4]
 _FIRST = bytes(255 if any(key[0] == value for key in _BY_START) else 0 for value in range(256))
 _FIFTH = bytes(255 if any(item[0][0] == value for item in _ATOMS) else 0 for value in range(256))
 _FOLDERS = bytes(255 if value in (0x46, 0x2E, 0x05, 0x85, 0xEB, 0xE9) else 0 for value in range(256))
+_TEXT = bytes([9, 10, 13, *range(32, 127), *range(128, 256)])
+_LETTERS = bytes(255 if value in _TEXT else 0 for value in range(256))
 _STEP = 4 * MB
+# Segundos para reparar y unir archivos: en total y por archivo reparado.
+REBUILD_SECONDS = {DEEP: (120, 5), BITS: (3600, 120)}
+REBUILD_SIZE = 64 * MB          # tamaño máximo de un archivo que se intenta reconstruir
 
 
 def _marked(table: bytes, data: bytes) -> list[int]:
@@ -189,9 +211,22 @@ def _marked(table: bytes, data: bytes) -> list[int]:
     return found
 
 
+class _Joined:
+    """Contenido repartido en tramos, leído como si fuera seguido."""
+
+    def __init__(self, content):
+        self.data = b"".join(content.chunks())
+        self.size = len(self.data)
+
+    def read(self, offset: int, length: int) -> bytes:
+        return self.data[offset:offset + length]
+
+
 class Scanner:
     def __init__(self, source: Source, stop: Event | None = None,
-                 progress: Callable[[float, int, str], None] | None = None):
+                 progress: Callable[[float, int, str], None] | None = None, words: Words | None = None, level: int = QUICK):
+        self.level = max(level, DEEP)
+        self.words = words
         self.source, self.stop = source, stop or Event()
         self.progress = progress or (lambda *_: None)
         self.volumes: list = []         # sistemas reconocidos, por posición
@@ -272,18 +307,24 @@ class Scanner:
     # Segunda fase: recorrer todo el disco
 
     def deep(self) -> None:
-        self.result.deep = True
+        self.result.level = DEEP
         used = _Ranges([span for _, item in self.items if item.quality != POOR for span in item.content.spans()])
         orphans: dict[int, list] = {}
         carved: list[tuple[int, object]] = []
         busy_until = 0
         size = self.source.size
+        texts: list[list[int]] = []
+        tail = b""
         for base in range(0, size, _STEP):
             self._check()
             self.progress(base / size, len(self.items) + len(carved), "Búsqueda profunda")
             data = self.source.read(base, _STEP)
+            if self.words:
+                self.result.hits += self.words.find(tail + data, base - len(tail), len(tail))
+                tail = data[-256:]
             if data.count(0) == len(data):
                 continue
+            self._texts(base, data, texts)
             for index in _marked(_FOLDERS, data[::512]):
                 block = data[index * 512:index * 512 + 512]
                 offset = base + index * 512
@@ -311,7 +352,7 @@ class Scanner:
                     found = measure(window)
                 except (struct.error, IndexError, ValueError, OverflowError):
                     continue
-                if found and found.size >= 64:
+                if found and (found.size >= 64 or not found.complete and found.size > 16):
                     carved.append((offset, found))
                     if found.complete:
                         busy_until = offset + found.size
@@ -329,17 +370,135 @@ class Scanner:
                     self.items.append((label, item))
         # Lo encontrado con nombre tiene preferencia sobre lo hallado por contenido.
         known = _Ranges([span for _, item in self.items if item.quality != POOR for span in item.content.spans()])
+        whole = Window(self.source, 0, size)
         numbers: dict[str, int] = {}
-        for offset, found in carved:
-            if known.end(offset):
-                continue
-            kind = found.extension
+
+        def add(offset: int, length: int, kind: str, method: str) -> Item:
             numbers[kind] = numbers.get(kind, 0) + 1
-            content = Extents(Window(self.source, 0, size), [(offset, found.size)], found.size)
-            item = Item((category(Path("x." + kind)), f"{kind} {numbers[kind]:05}.{kind}"), content, True)
-            if not found.complete:
-                item.quality, item.note = POOR, "Está incompleto o tiene partes dañadas"
+            item = Item((category(Path("x." + kind)), f"{kind} {numbers[kind]:05}.{kind}"),
+                        Extents(whole, [(offset, length)], length), True, method=method)
             self.items.append((CARVED, item))
+            return item
+
+        for offset, found in carved:
+            if not known.end(offset):
+                item = add(offset, found.size, found.extension, "Contenido")
+                if not found.complete:
+                    item.quality, item.note = POOR, "Está incompleto o tiene partes dañadas"
+        self._rebuild()
+        inside = _Ranges([span for _, item in self.items for span in item.content.spans()])
+        for start, end, _ in texts:
+            if inside.end(start) or inside.end(end - 1):
+                continue
+            data = self.source.read(start, min(end - start, 65536)).rstrip(b"\0")
+            if looks_like_text(data):
+                last = self.source.read(end - 512, 512)
+                item = add(start, end - start - (len(last) - len(last.rstrip(b"\0"))), text_kind(data), "Texto")
+                item.quality, item.note = FAIR, "Texto sin nombre: puede estar unido a otro o incompleto"
+
+    @staticmethod
+    def _texts(base: int, data: bytes, texts: list[list[int]]) -> None:
+        """Sectores seguidos que solo contienen texto."""
+        flags = bytes(a & b for a, b in zip(data[::512].translate(_LETTERS), data[7::512].translate(_LETTERS)))
+        at = -1
+        while (at := flags.find(b"\xff", at + 1)) >= 0:
+            start = base + at * 512
+            sector = data[at * 512:at * 512 + 512]
+            clean = sector.rstrip(b"\0")
+            if clean.translate(None, _TEXT):
+                continue
+            ends = len(clean) < len(sector)     # termina en ceros: aquí acaba el archivo
+            if texts and texts[-1][1] == start and not texts[-1][2]:
+                texts[-1][1:] = start + 512, ends
+            else:
+                texts.append([start, start + 512, ends])
+
+    # Reconstrucción: bits alterados y archivos partidos
+
+    def _free(self, taken: _Ranges) -> Callable[[int], bool]:
+        """Si una posición puede guardar un trozo de un archivo perdido."""
+        def free(offset: int) -> bool:
+            if taken.end(offset):
+                return False
+            volume = self._volume_at(offset)
+            return not volume or not volume.occupied(offset - volume.volume.base)
+        return free
+
+    def _rebuild(self) -> None:
+        seconds, each = REBUILD_SECONDS[self.level]
+        deadline = time.monotonic() + seconds
+        broken, solid = [], []
+        candidates = [item for _, item in self.items if item.deleted and not isinstance(item.content, Memory)]
+        for number, item in enumerate(candidates):
+            kind = item.parts[-1].rpartition(".")[2].lower()
+            validator = validator_for(kind)
+            spans = item.content.spans()
+            if not spans or not validator or item.size > REBUILD_SIZE:
+                solid += spans if item.quality != POOR else []
+                continue
+            if not number % 20:
+                self._check()
+                self.progress(number / len(candidates), len(self.items), "Comprobando el contenido")
+            if time.monotonic() > deadline:
+                if item.quality == GOOD:
+                    item.quality, item.note = FAIR, "No hubo tiempo de comprobar su contenido"
+                continue
+            state = validator()
+            if all(map(state.feed, item.content.chunks(65536))) and state.finished:
+                solid += spans
+            elif getattr(state, "supported", True) and state.size > 0:
+                broken.append((item, kind, spans[0][0]))
+                if item.quality != POOR:
+                    item.quality, item.note = POOR, "Está dañado, o partido en trozos que no se pudieron unir"
+            elif item.quality != POOR:
+                solid += spans
+                if item.method == "Contenido":
+                    item.quality, item.note = FAIR, "Foto progresiva: ábrela para comprobarla"
+        heads = {}
+        for item, kind, start in broken:
+            self._check()
+            if time.monotonic() > deadline:
+                break
+            limit = item.size if item.method == "Sistema de archivos" else min(REBUILD_SIZE, self.source.size - start)
+            fixed = repair(_Joined(item.content) if item.method == "Sistema de archivos" else Window(self.source, start, limit), kind,
+                           min(each, max(0.1, deadline - time.monotonic())))
+            if fixed and fixed[0]:
+                changes, size = fixed
+                content = item.content if item.method == "Sistema de archivos" else \
+                    Extents(Window(self.source, 0, self.source.size), [(start, size)], size)
+                item.content = Patched(content, changes, size)
+                item.quality, item.method = GOOD, "Reparación de bits"
+                item.note = f"Se corrigieron {len(changes)} bits dañados" if len(changes) > 1 else "Se corrigió un bit dañado"
+                solid.append((start, start + size))
+            else:
+                volume = self._volume_at(start)
+                block = getattr(volume, "cluster", 0) or getattr(volume, "block", 0) or (4096 if not start % 4096 else 512)
+                heads[start] = (item, kind, max(512, min(block, 65536)))
+        present = [span for _, item in self.items if not item.deleted for span in item.content.spans()]
+        self.progress(0, len(self.items), "Uniendo fragmentos")
+        found = assemble_all(self.source, [(start, kind, block) for start, (_, kind, block) in heads.items()],
+                             self._free(_Ranges(solid + present)), max(1, deadline - time.monotonic()), self.stop.is_set,
+                             lambda done: self.progress(done, len(self.items), "Uniendo fragmentos"))
+        for start, result in found.items():
+            item = heads[start][0]
+            item.content = Extents(Window(self.source, 0, self.source.size), result.runs, result.size)
+            item.method = "Fragmentos"
+            count = f"Reunido de {len(result.runs)} fragmentos"
+            item.quality, item.note = (GOOD, count) if result.checked else (FAIR, count + ": ábrelo para comprobarlo")
+        self._check()
+
+    def bits(self) -> None:
+        """Último nivel: archivos en cualquier byte, con los bits desplazados, invertidos o en otro orden."""
+        self.result.level = BITS
+        known = _Ranges([span for _, item in self.items if item.quality != POOR for span in item.content.spans()])
+
+        def tick(done: float, count: int) -> None:
+            self._check()
+            self.progress(done, len(self.items) + count, "Búsqueda bit a bit")
+
+        for number, (found, content, how) in enumerate(search_bits(self.source, known.end, tick), 1):
+            self.items.append((CARVED, Item((category(Path("x." + found.extension)), f"bits {number:05}.{found.extension}"),
+                                            content, True, GOOD, how, method="Bit a bit")))
 
     def _volume_at(self, offset: int):
         return next((v for v in self.volumes if v.volume.base <= offset < v.volume.base + v.volume.size), None)
@@ -361,8 +520,32 @@ class Scanner:
 
     # Resultado
 
+    def _recycled(self) -> dict[int, tuple[str, ...]]:
+        """Nombre y carpeta originales de lo que está en la papelera de Windows.
+
+        Windows guarda cada elemento como $R… y anota su ruta y fecha en $I….
+        """
+        marks: dict[tuple, tuple] = {}
+        for label, item in self.items:
+            if item.parts[0].casefold() == "$recycle.bin" and item.parts[-1].startswith("$I") and 24 < item.size < 4096:
+                data = head(item.content, 4096)
+                raw = data[24:] if u64(data) == 1 else data[28:28 + u32(data, 24) * 2] if u64(data) == 2 and len(data) > 28 else b""
+                path = raw[:len(raw) // 2 * 2].decode("utf-16le", "replace").split("\0")[0]
+                parts = [part for part in path.replace("/", "\\").split("\\") if part and not part.endswith(":")]
+                if parts:
+                    marks[(label, *item.parts[:-1], "$R" + item.parts[-1][2:])] = parts, u64(data, 16) / 10_000_000 - EPOCH
+        names = {}
+        for label, item in self.items:
+            for depth in range(2, len(item.parts) + 1):
+                if found := marks.get((label, *item.parts[:depth])):
+                    names[id(item)] = (*found[0], *item.parts[depth:])
+                    item.times = {**item.times, ERASED: found[1]}
+                    break
+        return names
+
     def finish(self) -> Scan:
         result = self.result
+        recycled = self._recycled()
         deleted = [item for _, item in self.items if item.deleted and item.quality != POOR]
         # Mirar el inicio de cada archivo borrado descarta los que ya no existen.
         # Se recorre en el orden del disco para que sea rápido.
@@ -373,27 +556,48 @@ class Scanner:
                     break
                 self.progress(number / len(deleted), len(self.items), "Comprobando lo encontrado")
             peek(item)
+        disguised = {}
+        for number, (_, item) in enumerate(self.items[:200_000] if self.result.deep else ()):
+            if not number % 200:
+                if self.stop.is_set():
+                    break
+                self.progress(number / len(self.items), len(self.items), "Contrastando extensiones")
+            if item.quality != POOR and item.size and id(item) not in recycled and (kind := disguise(item.parts[-1], head(item.content, 32))):
+                disguised[id(item)] = kind
+                item.note = " · ".join(filter(None, (item.note, f"Su contenido es {kind.upper()}")))
         several = len({label for label, _ in self.items if label != CARVED}) > 1
         for label, item in self.items:
-            parts = tuple(safe_name(part) for part in item.parts)
-            group = CARVED if label == CARVED else DELETED if item.deleted else PRESENT
+            original = recycled.get(id(item))
+            parts = tuple(safe_name(part) for part in original or item.parts)
+            group = CARVED if label == CARVED else RECYCLED if original else DELETED if item.deleted else PRESENT
             relative = Path(*([group, label] if several and label != CARVED else [group]), *parts)
             result.entries.append(RecoveredEntry(
                 Path(self.source.path) / Path(*parts), relative, item.size, category(relative), item.content,
-                item.deleted, item.quality, item.note, item.mtime))
+                item.deleted, item.quality, item.note, item.mtime, item.times, disguised.get(id(item), ""),
+                item.method, bool(original)))
+        if result.hits:
+            owners = sorted((start, end, entry.relative.as_posix()) for entry in result.entries if entry.quality != POOR
+                            for start, end in entry.content.spans())
+            starts = [owner[0] for owner in owners]
+            for hit in result.hits:
+                index = bisect_right(starts, hit.offset) - 1
+                if index >= 0 and hit.offset < owners[index][1]:
+                    hit.file = owners[index][2]
         result.systems = [system.name for system in self.volumes]
         result.bad_bytes = sum(end - start for start, end in self.source.bad)
         return result
 
 
-def scan(source: Source, deep: bool = False, stop: Event | None = None,
-         progress: Callable[[float, int, str], None] | None = None) -> Scan:
+def scan(source: Source, level: int = QUICK, stop: Event | None = None,
+         progress: Callable[[float, int, str], None] | None = None, words: Words | None = None) -> Scan:
     """Busca archivos en una unidad. Si no reconoce su formato, busca por contenido."""
-    scanner = Scanner(source, stop, progress)
+    scanner = Scanner(source, stop, progress, words, level)
     try:
         scanner.quick()
-        if deep or not scanner.volumes:
+        if level >= DEEP or not scanner.volumes:
             scanner.deep()
+        if level >= BITS:
+            scanner.bits()
     except Cancelled:
         scanner.result.complete = False
     return scanner.finish()
