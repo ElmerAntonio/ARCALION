@@ -24,7 +24,11 @@
 - **Forensic mode:** disk imaging, chain of custody, timeline, keyword search and HTML report. Reads raw, split and E01 images.
 - **Fully local.** No account, no uploads, no third-party runtime dependencies.
 
-## Getting started
+## Download
+
+Ready-to-run builds for Windows, macOS (Apple silicon) and Linux are on the [Releases](https://github.com/ElmerAntonio/ARCALION/releases) page. Save them to a **different drive** from the one you want to recover. They are not code-signed, so Windows and macOS will show a warning.
+
+## Run from source
 
 You need Python 3.10+ with Tkinter. Download the project to a **different drive** from the one you want to recover:
 

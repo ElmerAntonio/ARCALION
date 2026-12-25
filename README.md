@@ -28,7 +28,19 @@
 
 *Unidades y archivos de ejemplo.*
 
-## Empezar
+## Descargar
+
+En [Releases](https://github.com/ElmerAntonio/ARCALION/releases) están los programas listos para usar, sin instalar Python. Guárdalos **en una unidad distinta** de la que quieres recuperar.
+
+| Sistema | Archivo | Cómo abrirlo |
+|---|---|---|
+| Windows 10 y 11 | `Arcalion-Windows.zip` | Descomprime todo y abre `Arcalion.exe` |
+| macOS con procesador Apple | `Arcalion-macOS.zip` | Descomprime y abre `Arcalion.app` |
+| Ubuntu 22.04 o posterior | `Arcalion-Linux.tar.gz` | Descomprime y ejecuta `Arcalion/Arcalion` |
+
+Los programas no están firmados, así que Windows y macOS mostrarán un aviso. `SHA256SUMS.txt` permite comprobar que la descarga llegó intacta.
+
+## Usarlo desde el código
 
 Necesitas [Python 3.10 o posterior](https://www.python.org/downloads/) con Tkinter. Descarga el proyecto **en una unidad distinta** de la que quieres recuperar:
 
