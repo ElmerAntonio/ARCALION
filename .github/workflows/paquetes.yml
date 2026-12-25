@@ -1,11 +1,14 @@
 name: Paquetes
 
 # Crea un programa para cada sistema y lo comprueba con datos inventados.
-# Con una etiqueta vX.Y.Z prepara además un borrador de versión, que una
-# persona debe revisar y publicar.
+# Cuando cambia el número de versión en la rama principal prepara además un
+# borrador, que el propietario revisa y publica. Nada se publica solo.
 on:
   push:
-    tags: ["v[0-9]*"]
+    branches: [main]
+    paths: [arcalion/__init__.py, build.py, .github/workflows/paquetes.yml]
+  pull_request:
+    paths: [build.py, arcalion/selftest.py, .github/workflows/paquetes.yml]
   workflow_dispatch:
 
 permissions:
@@ -58,12 +61,13 @@ jobs:
           if-no-files-found: error
 
   borrador:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.ref == 'refs/heads/main'
     needs: paquete
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: paquetes
@@ -71,8 +75,12 @@ jobs:
       - name: Preparar borrador de versión
         env:
           GH_TOKEN: ${{ github.token }}
-          ETIQUETA: ${{ github.ref_name }}
         run: |
+          etiqueta="v$(sed -n 's/__version__ = "\(.*\)"/\1/p' arcalion/__init__.py)"
+          if gh release view "$etiqueta" >/dev/null 2>&1; then
+            echo "La versión $etiqueta ya existe: no se toca."
+            exit 0
+          fi
           cd paquetes
           sha256sum * > SHA256SUMS.txt
-          gh release create "$ETIQUETA" * --repo "$GITHUB_REPOSITORY" --draft --prerelease --title "Arcalion $ETIQUETA" --notes "Consulta CHANGELOG.md y VALIDACION.md. Los paquetes no están firmados."
+          gh release create "$etiqueta" * --target "$GITHUB_SHA" --draft --prerelease --title "Arcalion $etiqueta" --notes "Consulta CHANGELOG.md y VALIDACION.md. Los paquetes no están firmados."
