@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -19,6 +23,8 @@ jobs:
       matrix:
         sistema: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.10", "3.13"]
+        exclude:        # hay pocos Mac disponibles y la espera acaba cancelando la prueba
+          - {sistema: macos-latest, python: "3.10"}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
