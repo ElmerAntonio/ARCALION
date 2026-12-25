@@ -28,8 +28,11 @@ Wine imita Windows, pero no lo sustituye. No permite comprobar la lectura direct
 | Windows sobre Wine 9, Python 3.12, PyInstaller 6, versión 0.6.0 | Creado. 14 de 14 pasos |
 | Windows 11 real, versión 0.5.1 (`dist/Arcalion/Arcalion.exe` del 25 de diciembre) | Creado por Codex. Se abrió con doble clic: ventana nítida, sin textos cortados, con las dos unidades del equipo en la lista. Se cerró con el botón Cerrar y el proceso terminó. No se inició ninguna búsqueda ni se pulsaron los modos. Es anterior a la versión 0.6.0 |
 | Windows 11 real, versión 0.6.0 | Pendiente: ejecutar `python build.py` |
-| macOS, Intel y Apple | Pendiente: exige un Mac |
-| Linux en una distribución antigua | Pendiente |
+| Windows Server 2025 real, Python 3.13, versión 0.6.0, en GitHub | Creado. 14 de 14 pasos |
+| macOS 26 real con procesador Apple, Python 3.13, versión 0.6.0, en GitHub | Creado. 14 de 14 pasos |
+| Ubuntu 22.04, Python 3.13, versión 0.6.0, en GitHub | Creado. 14 de 14 pasos |
+| macOS con procesador Intel | Pendiente. El paquete de GitHub es solo para procesadores Apple |
+| Linux anterior a Ubuntu 22.04 | Pendiente |
 
 Comprobar que se elige el programa correcto no equivale a probar la elevación: la ventana de permiso de Windows solo se puede revisar a mano. Tampoco se ha probado la reacción de ningún antivirus.
 
