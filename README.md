@@ -82,6 +82,7 @@ No hace falta programar:
 | [Contribuir](CONTRIBUTING.md) | Cómo colaborar |
 | [Cambios](CHANGELOG.md) | Historia de versiones |
 | [Seguridad](SECURITY.md) | Cómo avisar de un problema de seguridad |
+| [Mantenimiento](docs/MANTENIMIENTO.md) | Ajustes del repositorio, revisión de cambios y publicación |
 | [Notas de desarrollo](CLAUDE.md) | Decisiones técnicas y prioridades |
 
 ## Uso responsable
