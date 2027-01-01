@@ -5,7 +5,7 @@ labels: ["prueba"]
 body:
   - type: markdown
     attributes:
-      value: "**No incluyas datos personales**: ni imágenes de discos reales, ni archivos recuperados, ni nombres o números de serie. English is welcome."
+      value: "**No incluyas datos personales**: ni imágenes de discos reales, ni archivos recuperados, ni nombres o números de serie. English is welcome.\n\nLos pasos están en [Prueba Arcalion en tu equipo](https://github.com/ElmerAntonio/ARCALION/blob/main/docs/PROBAR.md)."
   - type: dropdown
     id: sistema
     attributes:
@@ -21,8 +21,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: "Versión de Arcalion y de Python"
-      description: "Por ejemplo: 0.6.0 y Python 3.13"
+      label: "Versión de Arcalion"
+      description: "Por ejemplo: 0.6.0, descargada de Releases. Si usaste el código, añade la versión de Python"
     validations:
       required: true
   - type: dropdown

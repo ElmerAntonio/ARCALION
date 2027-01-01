@@ -18,6 +18,18 @@ Las pruebas se repiten solas con cada cambio: el [resultado más reciente](https
 
 Wine imita Windows, pero no lo sustituye. No permite comprobar la lectura directa de unidades, el permiso de administrador, OneDrive, el antivirus ni las pantallas con escala.
 
+## Pruebas con unidades reales
+
+Todavía no hay ningún resultado registrado con una memoria USB o un disco físico. Lo demás de este documento se hizo con discos virtuales. Para aportar el primero, sigue [Prueba Arcalion en tu equipo](docs/PROBAR.md).
+
+| Sistema | NTFS | exFAT | FAT32 | ext4 |
+|---|---|---|---|---|
+| Windows 10 y 11 | Pendiente | Pendiente | Pendiente | No aplica |
+| macOS con procesador Apple | Pendiente | Pendiente | Pendiente | No aplica |
+| Linux | Pendiente | Pendiente | Pendiente | Pendiente |
+
+Cada resultado se anota con su fecha, la versión, cuántos archivos se recuperaron y el enlace al formulario que lo cuenta, también si falló. Un solo resultado no demuestra que funcione en todos los equipos.
+
 ## Aplicación empaquetada
 
 `build.py` abre el paquete recién creado y recorre 14 pasos con una imagen inventada: abrir, cambiar de modo, buscar, ver, guardar y verificar en los dos modos, expediente íntegro, programa correcto para pedir permiso, aviso del nivel exhaustivo y cierre. No lee unidades.
