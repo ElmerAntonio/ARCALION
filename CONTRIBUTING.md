@@ -7,7 +7,7 @@ Gracias por querer ayudar. Se aceptan contribuciones en español o en inglés, d
 **Probar en un equipo real es lo que más falta hace.**
 
 1. Usa una memoria USB que no contenga nada importante.
-2. Sigue los pasos de «Comprobación manual» en [VALIDACION.md](VALIDACION.md).
+2. Sigue los pasos de [Prueba Arcalion en tu equipo](docs/PROBAR.md).
 3. Cuenta el resultado con el formulario [Resultado de una prueba](https://github.com/ElmerAntonio/ARCALION/issues/new?template=prueba.yml), también si todo salió bien.
 
 **No subas imágenes de discos reales, archivos recuperados ni informes con datos personales.** Un número de serie, un nombre de archivo o una ruta también pueden identificar a alguien.

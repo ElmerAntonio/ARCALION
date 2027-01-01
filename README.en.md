@@ -42,7 +42,7 @@ Reading a drive directly needs administrator rights. Windows asks for them. On m
 
 ## Help wanted
 
-- Test it with a USB drive that holds nothing important and [report the result](https://github.com/ElmerAntonio/ARCALION/issues/new?template=prueba.yml). macOS reports are especially useful. English is welcome.
+- Test it with a USB drive that holds nothing important: [steps in English](docs/PROBAR.md#in-english). macOS reports are especially useful. English is welcome.
 - Translate the interface, add file formats or improve accessibility. See [CONTRIBUTING.md](CONTRIBUTING.md) (Spanish).
 
 ## Responsible use

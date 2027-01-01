@@ -67,7 +67,7 @@ La [guía completa](docs/GUIA.md) explica los niveles, los estados, el modo Fore
 
 No hace falta programar:
 
-- **Pruébalo** con una memoria USB sin nada importante y [cuenta el resultado](https://github.com/ElmerAntonio/ARCALION/issues/new?template=prueba.yml). Es lo que más falta hace, sobre todo en **macOS**.
+- **Pruébalo** con una memoria USB sin nada importante. [Aquí están los pasos](docs/PROBAR.md) y dónde contar el resultado. Es lo que más falta hace, sobre todo en **macOS**.
 - **Informa de un fallo** o [propón una idea](https://github.com/ElmerAntonio/ARCALION/issues/new/choose).
 - **Programa:** hay trabajo concreto en [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -76,6 +76,7 @@ No hace falta programar:
 | Documento | Contenido |
 |---|---|
 | [Guía de uso](docs/GUIA.md) | Cómo usar cada función |
+| [Prueba Arcalion](docs/PROBAR.md) | Pasos para probarlo con una memoria USB, sin programar |
 | [Validación](VALIDACION.md) | Qué se probó, dónde y con qué resultado |
 | [Investigación](INVESTIGACION.md) | Métodos de recuperación, comparación y fuentes |
 | [Proyectos parecidos](docs/PROYECTOS-PARECIDOS.md) | Otras herramientas libres y cuándo convienen |
